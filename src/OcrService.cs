@@ -132,6 +132,10 @@ public sealed class OcrService : IDisposable
             // 因此两者都可开启方向分类
             UseDirectionClassification = true,
             LineWorkerCount = 0, // min(ProcessorCount, 4)
+            // 2.2 的按像素间距补空格必须保持关闭: 补进去的空格不在 CtcSpans 里,
+            // OcrGlyphLayout 要求 token 拼接与 Text 逐字符一致, 开启后受影响的行
+            // 会整体回退到宽度权重估算, 字符级选词精度反而下降。
+            SpaceGapRatio = 0,
         };
 
         PaddleOcrModelBundle bundle = wanted == OcrModelProfile.Tiny

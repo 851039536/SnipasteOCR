@@ -242,6 +242,9 @@ SnipasteOcr.exe      # 启动后驻留系统托盘
 | 正常字号印刷体 / 段落 / 英文 | 100% | 100% |
 | **平均** | **99.0%** | **95.8%** |
 
+> 上表基于 SimdPaddleOCR 2.0.0 实测; 2.2.0 把 medium 的默认 `UnclipRatio` 调到 1.6(检测框略大),
+> 需按真实截图复测后再更新数据。
+
 > 结论:屏幕截图通常很清晰,Tiny 在正常字号下完全够用;但**小字和模糊场景** Medium 明显更准。
 > 因为两者都打包进 exe,体积为两者之和(约 163 MB),换来的是随时切换、无需重新发布。
 
@@ -437,8 +440,9 @@ src/                      # 产品代码 (唯一的出货工程)
 
 早期评估的是"把翻译模型打包进 exe",结论是**当前技术栈下不可行**:
 
-本项目的 `Sdcb.SimdPaddleOCR.OnnxSharp` 虽含通用 ONNX 加载 API(`Model.LoadOnnx` / `InferenceSession`),
-但实测**无法执行通用的 Transformer 翻译模型**:
+本项目 2.0.0 使用的 `Sdcb.SimdPaddleOCR.OnnxSharp` 曾公开通用 ONNX 加载 API
+(`Model.LoadOnnx` / `InferenceSession`,2.1 起这些引擎类型已改为 internal),
+当时实测**无法执行通用的 Transformer 翻译模型**:
 
 | 验证对象 | 结果 |
 | --- | --- |
@@ -461,9 +465,9 @@ src/                      # 产品代码 (唯一的出货工程)
 
 ## 依赖
 
-- [Sdcb.SimdPaddleOCR](https://github.com/Sdcb/SimdPaddleOCR) 2.0.0 — 纯 C# 的 PaddleOCR 推理引擎 (Apache-2.0)
+- [Sdcb.SimdPaddleOCR](https://github.com/Sdcb/SimdPaddleOCR) 2.2.0 — 纯 C# 的 PaddleOCR 推理引擎 (Apache-2.0)
 - [Sdcb.SimdPaddleOCR.Models.ChineseV6Medium](https://www.nuget.org/packages/Sdcb.SimdPaddleOCR.Models.ChineseV6Medium) 1.0.0 — 中文 det+rec+字典(嵌入资源,132 MB)
-- [Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny](https://www.nuget.org/packages/Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny) 1.0.0 — 轻量中文 det+rec+字典(嵌入资源,6 MB)
+- [Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny](https://www.nuget.org/packages/Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny) 1.0.1 — 轻量中文 det+rec+字典(嵌入资源,6 MB)
 - [Sdcb.SimdPaddleOCR.Models.TextLineOrientation](https://www.nuget.org/packages/Sdcb.SimdPaddleOCR.Models.TextLineOrientation) 1.0.0 — 方向分类 (CLS) 模型,两套 bundle 共用
 
 ## License
