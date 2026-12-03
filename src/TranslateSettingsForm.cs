@@ -185,6 +185,7 @@ public sealed class TranslateSettingsForm : Form
 
         _offlineProgress.Location = new Point(18, 286);
         _offlineProgress.Size = new Size(484, 20);
+        _offlineProgress.AutoEllipsis = true;   // 模型目录可能很长, 超出时显示省略号而不是截断成半个路径
         DialogTheme.StyleMuted(_offlineProgress);
         _offlineProgress.Text = $"下载约 {PackMegabytes} MB，只需一次；下载后翻译完全离线。";
 
@@ -410,6 +411,14 @@ public sealed class TranslateSettingsForm : Form
             ? "离线包：已下载"
             : "离线包：未下载";
         _offlineButton.Text = installed ? "删除" : "下载";
+
+        if (_downloadInProgress)
+            return;
+
+        // 已安装时显示真实落点 (便携目录或 AppData), 免得用户找不到那 330MB
+        _offlineProgress.Text = installed
+            ? "模型目录：" + OfflineTranslationPack.DirectoryOf(OfflineDirection.EnZh)
+            : $"下载约 {PackMegabytes} MB，只需一次；下载后翻译完全离线。";
     }
 
     /// <summary>模型名占位符跟随接口地址: 本机服务不可能叫 deepseek-flash, 照着填必然失败</summary>

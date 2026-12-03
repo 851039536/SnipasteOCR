@@ -366,9 +366,11 @@ internal static class TranslateCheck
                         StringComparison.Ordinal),
                 "下载地址指向 ModelScope 固定仓库");
             Check(OfflineTranslationPack.DirectoryOf(OfflineDirection.ZhEn)
-                    .EndsWith(Path.Combine("SnipasteOCR", "models", "translate", "zh-en"),
-                        StringComparison.Ordinal),
-                "模型装在本机 LOCALAPPDATA 下");
+                    .EndsWith(Path.Combine("models", "translate", "zh-en"), StringComparison.Ordinal),
+                "模型装在本机 models/translate 下");
+            Check(OfflineTranslationPack.PortableRoot.StartsWith(
+                      AppContext.BaseDirectory, StringComparison.Ordinal),
+                "便携目录位于 exe 同目录 (绿色版可整体拷走)");
 
             var english = MarianText.SplitSentences("Hello world. Click OK to save. Is it done?");
             Check(english.Count == 3 && english[1] == "Click OK to save.",

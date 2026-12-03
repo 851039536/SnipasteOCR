@@ -86,8 +86,15 @@ internal static class OfflineTranslationPack
     public static string NameOf(OfflineDirection direction)
         => direction == OfflineDirection.EnZh ? "en-zh" : "zh-en";
 
-    /// <summary>模型根目录: %LOCALAPPDATA%\SnipasteOCR\models\translate</summary>
-    public static string RootDirectory
+    /// <summary>
+    /// 便携目录: exe 同级的 `models\translate`。
+    /// 绿色版的预期用法是把 exe 与 models 目录一起拷走, 因此新下载优先落在这里。
+    /// </summary>
+    internal static string PortableRoot
+        => Path.Combine(AppContext.BaseDirectory, "models", "translate");
+
+    /// <summary>旧版/回退目录: %LOCALAPPDATA%\SnipasteOCR\models\translate</summary>
+    internal static string AppDataRoot
     {
         get
         {
@@ -96,24 +103,54 @@ internal static class OfflineTranslationPack
         }
     }
 
-    /// <summary>某个方向的存放目录</summary>
+    /// <summary>
+    /// 新下载的落点: 便携目录可写就用它, 否则回退 AppData。
+    /// 为什么不是无条件便携: 程序被放进 Program Files 时该目录只读, 写模型会失败;
+    /// 这就是"绿色版"与"安装版"共存的唯一分叉点。
+    /// </summary>
+    internal static string WriteRoot
+    {
+        get
+        {
+            if (_writeRoot is null)
+                _writeRoot = CanWrite(PortableRoot) ? PortableRoot : AppDataRoot;
+            return _writeRoot;
+        }
+    }
+
+    private static string? _writeRoot;
+
+    /// <summary>旧下载位置也算已安装: 用户升级后不必为已有模型重新下载 330MB</summary>
     public static string DirectoryOf(OfflineDirection direction)
-        => Path.Combine(RootDirectory, NameOf(direction));
+    {
+        string portable = Path.Combine(PortableRoot, NameOf(direction));
+        if (IsInstalledIn(portable, direction))
+            return portable;
+
+        string legacy = Path.Combine(AppDataRoot, NameOf(direction));
+        if (IsInstalledIn(legacy, direction))
+            return legacy;
+
+        return Path.Combine(WriteRoot, NameOf(direction));
+    }
 
     /// <summary>两个方向合计的下载体积 (界面文案用)</summary>
     public static long TotalDownloadBytes => EnZhFiles.Sum(f => f.Size) + ZhEnFiles.Sum(f => f.Size);
 
     /// <summary>
     /// 是否已安装: 只比对文件是否存在与字节数。
-    /// 启动路径上不对 345MB 做哈希 —— 下载完成时已经校验过一次, 这里再算只会白等两秒。
+    /// 启动路径上不对 330MB 做哈希 —— 下载完成时已经校验过一次, 这里再算只会白等两秒。
     /// </summary>
     public static bool IsInstalled(OfflineDirection direction)
+        => IsInstalledIn(DirectoryOf(direction), direction);
+
+    private static bool IsInstalledIn(string directory, OfflineDirection direction)
     {
         try
         {
             foreach (var file in Files(direction))
             {
-                var path = Path.Combine(DirectoryOf(direction), file.RelativePath);
+                var path = Path.Combine(directory, file.RelativePath);
                 if (!File.Exists(path) || new FileInfo(path).Length != file.Size)
                     return false;
             }
@@ -130,17 +167,37 @@ internal static class OfflineTranslationPack
     public static bool IsFullyInstalled
         => IsInstalled(OfflineDirection.EnZh) && IsInstalled(OfflineDirection.ZhEn);
 
-    /// <summary>删除已下载的模型 (忽略失败: 删不掉时下次会重新校验并覆盖)</summary>
+    /// <summary>删除已下载的模型 (便携目录与旧 AppData 目录都清掉, 忽略失败)</summary>
     public static void Delete()
+    {
+        foreach (string root in (string[])[PortableRoot, AppDataRoot])
+        {
+            try
+            {
+                if (Directory.Exists(root))
+                    Directory.Delete(root, recursive: true);
+            }
+            catch
+            {
+                // 文件被占用 (正在翻译) 时删不掉, 不影响本次运行
+            }
+        }
+    }
+
+    /// <summary>目录可写判定: 创建目录并落一个探针文件; 任意一步失败都回退 AppData</summary>
+    private static bool CanWrite(string directory)
     {
         try
         {
-            if (Directory.Exists(RootDirectory))
-                Directory.Delete(RootDirectory, recursive: true);
+            Directory.CreateDirectory(directory);
+            string probe = Path.Combine(directory, ".write-test");
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return true;
         }
         catch
         {
-            // 文件被占用 (正在翻译) 时删不掉, 不影响本次运行
+            return false;
         }
     }
 

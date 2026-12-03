@@ -60,7 +60,7 @@ src/                       产品代码 (唯一的出货工程, 也是唯一的 
   ClipboardImage.cs        剪贴板图片读取 + 异常分类 (Ok/NoImage/Busy/Failed; CLIPBRD_E_CANT_OPEN)
   AppLog.cs                最小崩溃日志 (last-error.log, 64KB 上限, 仅在未处理异常/启动失败时写)
   NativeMethods.cs         Win32 P/Invoke (消息/热键/窗口/菜单/托盘/输入模拟)
-tests/AnnotationTests/     离线自检, 626 项 (几何/标注拖拽约束/标注选中与手柄/选区整体平移/马克笔与序号/命中/历史/渲染/工具栏/尺寸徽标/放大镜取色/贴图布局/多屏定位/缩放平移/置信度展示/设置迁移/编辑框/OCR 后处理/表格中间模型/选词几何/双击选词/CTC 字符框/翻译客户端/译文面板布局/悬停译按钮布局/剪贴板异常分类)
+tests/AnnotationTests/     离线自检, 627 项 (几何/标注拖拽约束/标注选中与手柄/选区整体平移/马克笔与序号/命中/历史/渲染/工具栏/尺寸徽标/放大镜取色/贴图布局/多屏定位/缩放平移/置信度展示/设置迁移/编辑框/OCR 后处理/表格中间模型/选词几何/双击选词/CTC 字符框/翻译客户端/译文面板布局/悬停译按钮布局/剪贴板异常分类)
 tests/InteractiveTests/    交互自检, 226 项 (真实窗口 + 真实按键 + Ctrl 约束绘制 + 马克笔/序号 + 标注选中/拖动/层级/选区手柄/整体平移 + 贴图缩放/穿透 + 重复上次识别 + 拖拽实时尺寸 + 多屏定位 + 工具栏 tooltip + 提示文案 + 状态栏省略号 + 托盘菜单文案 + 结果窗口单击复制 + 悬停「译」翻译 + 图片下方译文面板 + 双击选词/三击选行 + 放大镜/取色 + DPI 基准 + CTC 选词 + 拖出收尾 + 缩放平移 + 置信度可视化 + 绘制缓存失效 + IME + 翻译窗口与居中 + Ctrl+回车直接识别 + 延时截图 + 贴图 DPI + 资源释放, 需要桌面会话)
 tools/DriveTest/           端到端驱动实际 exe (真实鼠标键盘事件 + 抓屏取证 + 校验导出图)
 ```
@@ -112,7 +112,7 @@ dotnet publish src/SnipasteOcr.csproj -c Release -r win-x64 --self-contained -p:
 ```
 
 ```powershell
-# 离线自检 (626 项), 无需桌面会话 —— 改完必跑
+# 离线自检 (627 项), 无需桌面会话 —— 改完必跑
 dotnet run --project tests/AnnotationTests              # 期望输出「全部通过」, 退出码 0
 dotnet run --project tests/AnnotationTests -- sample    # 额外输出八种标注样例图
 # 交互自检 (226 项) —— 需要可用的桌面会话
@@ -461,6 +461,10 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
   (2 方向 × 7) 的 SHA256 与字节数全部写死; 下载先写 `.part`, 校验通过才原子改名。
   **不要**为了"开箱即用"把权重放进仓库/嵌入资源 —— 每方向 172 MB, 会让 exe 涨到 500 MB。
   上游模型变更时表现为"校验失败", 这是期望行为, 不要放宽成"大小对就算"。
+- **下载落点优先便携目录**: `PortableRoot` = exe 同级 `models\translate`, 可写就用它
+  (绿色版拷走 exe + models 即可); 不可写 (Program Files) 回退 `AppDataRoot`。
+  读取时两个位置都认 (`DirectoryOf`), 升级用户已有的 AppData 模型不会被判成"未安装"。
+  删除必须两个位置一起清。
 - **启用离线后不得回退云端**: `PreferOfflineTranslation` 为 true 时, 离线包缺失或目标语言
   不是中英必须直接报错 (`LocalTranslation.TryCreatePlan`), 由调用方停住并提示去下载;
   **任何情况下都不能**在用户勾了"离线"后改发接口地址 —— 那是隐私事故。
@@ -609,6 +613,7 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
   ONNX 引擎跑不了标准 Transformer (`DType` 不支持 INT8、算子表缺 `LayerNormalization`/`Attention`),
   NLLB 又有 1.5 GB、原生 DLL 与 CC-BY-NC 许可问题。当前提供两条不联网路径:
   ① 接口地址指向用户自建的 OpenAI 兼容服务 (Ollama / LM Studio), 零体积;
-  ② 可选离线包: 首次使用时从 ModelScope 下载 OPUS-MT 中↔英 int8 (约 330 MB) 到 LOCALAPPDATA,
+  ② 可选离线包: 首次使用时从 ModelScope 下载 OPUS-MT 中↔英 int8 (约 330 MB) 到
+     exe 同级 `models\translate`（不可写则回退 LOCALAPPDATA），
      ONNX Runtime 走 `Microsoft.ML.OnnxRuntime`, 权重仍不随程序分发。
   若要提升质量, 优先让用户接本机大模型, 而不是内嵌更大的权重。
