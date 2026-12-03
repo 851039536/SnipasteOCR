@@ -305,6 +305,8 @@ SnipasteOCR ($stamp)
 系统要求: Windows 10 1809+ / 11 (x64), CPU 需支持 AVX2。
 识别全程离线, 模型已内嵌。
 翻译是可选联网功能, 默认关闭: 只有你点结果窗口的「翻译」才会把识别文字发送到 DeepSeek。
+在「翻译设置…」里把接口地址填成本机 OpenAI 兼容服务 (如 Ollama / LM Studio) 可完全离线翻译,
+模型由该服务提供, 不随本程序分发。
 "@
     Set-Content -Path (Join-Path $pkgDir '使用说明.txt') -Value $readme -Encoding UTF8
     Write-Ok '已生成 使用说明.txt'

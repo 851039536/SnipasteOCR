@@ -76,10 +76,18 @@
     <Compile Include="..\..\src\TranslateBarLayout.cs" Link="Engine\TranslateBarLayout.cs" />
     <!-- 悬停「译」按钮的布局 (翻译的独立入口; 绘制与命中取同一份几何) -->
     <Compile Include="..\..\src\TranslateHoverButton.cs" Link="Engine\TranslateHoverButton.cs" />
+    <!-- 离线翻译包清单/下载 + OPUS-MT ONNX 引擎 (引擎用例在未安装模型时自动跳过) -->
+    <Compile Include="..\..\src\OfflineTranslationPack.cs" Link="Engine\OfflineTranslationPack.cs" />
+    <Compile Include="..\..\src\MarianTranslator.cs" Link="Engine\MarianTranslator.cs" />
+    <Compile Include="..\..\src\LocalTranslation.cs" Link="Engine\LocalTranslation.cs" />
+    <Compile Include="..\..\src\OnnxNativeLoader.cs" Link="Engine\OnnxNativeLoader.cs" />
+    <Compile Include="..\..\src\AppLog.cs" Link="Engine\AppLog.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Sdcb.SimdPaddleOCR" Version="2.2.0" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
   </ItemGroup>
 
 </Project>

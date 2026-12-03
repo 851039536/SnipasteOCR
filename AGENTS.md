@@ -46,9 +46,13 @@ src/                       产品代码 (唯一的出货工程, 也是唯一的 
   WindowChrome.cs          无边框窗口圆角 (Win11 原生 / Win10 Region 兜底; 贴图窗口不用, 走显式 DONOTROUND)
   OcrPan.cs                结果窗口高倍缩放的平移夹紧 (纯函数; 图片覆盖视口, 小图居中)
   OcrConfidence.cs         置信度展示规则 (低分阈值/百分比格式; 只提示不过滤)
-  TranslateClient.cs       DeepSeek 翻译客户端 (请求/解析/错误映射; JSON 源生成)
+  TranslateClient.cs       OpenAI 兼容翻译客户端 (默认 DeepSeek, 可指向本机; 请求/解析/错误映射; JSON 源生成)
   TranslateForm.cs         独立译文窗口 (只读/复制/Esc; 居中于 owner 所在屏; 与结果窗口解耦)
-  TranslateSettingsForm.cs 翻译设置对话框 (Key/模型/目标语言/同意状态; 不再有"单击翻译"开关)
+  TranslateSettingsForm.cs 翻译设置对话框 (Key/接口地址/模型/目标语言/离线包/同意状态)
+  OfflineTranslationPack.cs 离线翻译包清单 (7 文件 × 2 方向, SHA256 固定) / ModelScope 下载 / 安装状态
+  MarianTranslator.cs      OPUS-MT ONNX 推理 (spm↔vocab 桥、贪心解码、分句纯函数)
+  LocalTranslation.cs      离线翻译入口 (方向判定/引擎缓存/启用后禁止回退云端)
+  OnnxNativeLoader.cs      单文件发布下解压并加载 onnxruntime.dll (嵌入资源 + DllImportResolver)
   TranslateBarLayout.cs    图片下方译文面板布局 (绘制/命中/状态栏避让的唯一来源; 纯函数)
   TranslateHoverButton.cs  悬停「译」按钮布局 (贴块/让开工具栏与译文面板/粘滞区的唯一来源; 纯函数)
   ProtectedKey.cs          API Key 的 DPAPI 加密/解密 (CryptProtectData)
@@ -442,6 +446,34 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
 
 - **默认不联网**: OCR / 标注路径不得引用网络代码;只有结果窗口的「翻译」按钮、
   悬停「译」圆钮、右键「翻译此块」或 `T` 键发请求。新增任何自动化触发都必须经过显式用户动作。
+- **接口地址可指向本机模型, 但绝不能静默回退**: 翻译设置里的 `TranslateBaseUrl` 留空 = DeepSeek
+  官方端点; 填 `http://127.0.0.1:11434/v1` 之类的 OpenAI 兼容地址即用用户自己的 Ollama / LM Studio,
+  文字不出本机、无需 Key。**非法地址必须直接报错**, 不得回退官方端点 —— 用户填本机地址的本意是
+  不出网, 悄悄发给云端是隐私事故。地址解析只有 `TranslateClient.TryResolveEndpoint` 一份
+  (留空/补 `/chat/completions`/已带则不重复追加), 界面主机文案走 `DisplayHost`。
+- **DeepSeek 专有请求字段只在官方端点下发**: `thinking` 字段对 Ollama / LM Studio 等严格网关
+  可能直接 400; 自定义端点时必须整个字段不出现 (`BuildRequestBody` 的 `disableThinking`)。
+  空 Key 时也不要发 `Bearer ` 认证头, 多数网关会判成无效凭据。
+- **本机模型不要求 API Key**: `IsReady` / `EnsureTranslationReady` 在有自定义接口地址时放行空 Key,
+  真需要鉴权时服务端会返回 401 并提示填写。错误文案保持厂商无关 ("翻译服务余额不足" 而非
+  "DeepSeek 余额不足"), 否则本机模型下的提示会误导用户。
+- **离线翻译包只按需下载, 权重永不进 exe**: `OfflineTranslationPack` 里 14 个文件
+  (2 方向 × 7) 的 SHA256 与字节数全部写死; 下载先写 `.part`, 校验通过才原子改名。
+  **不要**为了"开箱即用"把权重放进仓库/嵌入资源 —— 每方向 172 MB, 会让 exe 涨到 500 MB。
+  上游模型变更时表现为"校验失败", 这是期望行为, 不要放宽成"大小对就算"。
+- **启用离线后不得回退云端**: `PreferOfflineTranslation` 为 true 时, 离线包缺失或目标语言
+  不是中英必须直接报错 (`LocalTranslation.TryCreatePlan`), 由调用方停住并提示去下载;
+  **任何情况下都不能**在用户勾了"离线"后改发接口地址 —— 那是隐私事故。
+- **离线推理的三个静默坑** (改引擎前必读): ① spm id ≠ 模型 id, 必须经 `vocab.json` 按片名换算,
+  混用不报错但译文全是胡话; ② 必须用拆分版 `decoder_model` + `decoder_with_past_model`,
+  merged 版在 ORT 上会把 encoder past 透传出坏形状; ③ `Run` 返回的张量随结果集释放失效,
+  当下一轮 past 前必须 `Clone`。另外输入一律按名字取 (decoder 的输入顺序不是直觉顺序)。
+- **ONNX Runtime 原生库不许出现在发布目录**: AOT 发布默认会把 `onnxruntime.dll` (20MB)
+  摆在 exe 旁边, 破坏"单文件"。csproj 里把它嵌成 `EmbeddedResource`
+  (`LogicalName=SnipasteOcr.Native.OnnxRuntime.dll`) 并在 `ComputeFilesToPublish` 后
+  剔除 `onnxruntime*`, 运行时由 `OnnxNativeLoader.EnsureLoaded()` 解压到
+  `%LOCALAPPDATA%\SnipasteOCR\native` 并注册 `DllImportResolver`。
+  **改包版本时两处版本号要一起改**, 且必须真跑一次 AOT 发布并运行产物验证。
 - **翻译不占用单击**: 单击永远是"选中 + 复制"。悬停按钮画在检测框外侧, 因此指针移上去时
   `HitTest` 会返回 -1 —— 命中必须靠 `TranslateHoverButton.Compute` 的粘滞区 (`Hover`) 把行号留住,
   否则按钮会在指针碰到的瞬间消失。点击也在**松手**时触发 (`_hintPressLine`),
@@ -573,8 +605,10 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
 - 扩展项 F-2 跨行拖选、F-4 低分重试、F-5 多栏/竖排、F-6 隐藏识别框、F-7 保存文本/复制原图/
   重新识别、F-8 右键菜单已归档; 热键对话框高 DPI 布局 (ui-review P1-4) 因缺 150% 实机环境归档。
   详见 `docs/archive/ocr-review.md` 第十节与 `docs/archive/ui-review.md`，不要重复排期。
-- **不要再尝试"把翻译模型内嵌进 exe"**:已实测当前 ONNX 引擎跑不了标准 Transformer
-  (`DType` 不支持 INT8、算子表缺 `LayerNormalization`/`Attention`)，内置 NLLB 又有 1.5 GB、
-  原生 DLL 与 CC-BY-NC 许可问题。翻译已按 `docs/archive/translate-review.md` 实施为**可选云端功能**
-  (默认关闭、手动触发、DeepSeek API、独立译文窗口、DPAPI Key)；若要做"完全本地"，
-  正确方向是让用户自建 OpenAI 兼容服务并把请求指向本机，而不是往 exe 里塞模型。
+- **权重不进 exe, 但"完全本地"已可用**: 不要往 exe/仓库里塞翻译权重 —— 已实测 PaddleOCR 自带
+  ONNX 引擎跑不了标准 Transformer (`DType` 不支持 INT8、算子表缺 `LayerNormalization`/`Attention`),
+  NLLB 又有 1.5 GB、原生 DLL 与 CC-BY-NC 许可问题。当前提供两条不联网路径:
+  ① 接口地址指向用户自建的 OpenAI 兼容服务 (Ollama / LM Studio), 零体积;
+  ② 可选离线包: 首次使用时从 ModelScope 下载 OPUS-MT 中↔英 int8 (约 330 MB) 到 LOCALAPPDATA,
+     ONNX Runtime 走 `Microsoft.ML.OnnxRuntime`, 权重仍不随程序分发。
+  若要提升质量, 优先让用户接本机大模型, 而不是内嵌更大的权重。

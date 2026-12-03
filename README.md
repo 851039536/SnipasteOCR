@@ -2,7 +2,7 @@
 
 仿 Snipaste 的截图 OCR 小工具:按热键框选屏幕区域,本地离线识别文字,支持部分选词、复制、保存。
 
-基于 .NET 10 WinForms + NativeAOT,发布后是**单个原生 exe**,无需安装 .NET 运行时;OCR 引擎 [SimdPaddleOCR](https://github.com/Sdcb/SimdPaddleOCR) 与中文识别模型全部内嵌,识别过程**完全离线**。翻译是**可选的联网功能**,默认关闭,只有主动点「翻译」才会把识别出的文字发送到 DeepSeek。
+基于 .NET 10 WinForms + NativeAOT,发布后是**单个原生 exe**,无需安装 .NET 运行时;OCR 引擎 [SimdPaddleOCR](https://github.com/Sdcb/SimdPaddleOCR) 与中文识别模型全部内嵌,识别过程**完全离线**。翻译是**可选的联网功能**,默认关闭,只有主动点「翻译」才会把识别出的文字发送到 DeepSeek;也可以在翻译设置里填本机 OpenAI 兼容地址(Ollama / LM Studio),让翻译同样完全离线。
 
 ## 功能
 
@@ -143,9 +143,10 @@
 | `runAtStartup` | 是否开机自启 (与注册表实际状态保持一致) | false |
 | `preventSleep` | 是否防止电脑休眠/息屏 (与真实生效状态保持一致) | false |
 | `translateApiKeyProtected` | DeepSeek API Key 的 DPAPI 密文 (Base64);界面里只显示末 4 位 | 空 |
+| `translateBaseUrl` | OpenAI 兼容接口地址;留空 = DeepSeek 官方,填本机地址即用本机模型(如 `http://127.0.0.1:11434/v1`) | 空 |
 | `translateModel` | 翻译模型名 | `deepseek-flash` |
 | `translateTargetLanguage` | 翻译目标语言;`自动（中↔英）` 表示中文译英文、英文译中文 | `自动（中↔英）` |
-| `translateConsentGiven` | 是否已同意把识别文字发送到 DeepSeek | false |
+| `translateConsentGiven` | 是否已同意把识别文字发送到当前接口地址 (默认 DeepSeek, 可改本机) | false |
 
 > 配置读写失败 (文件损坏/无权限) 时自动回退默认值,不影响启动。
 > NativeAOT 下 JSON 使用**源生成**序列化 (`SettingsJsonContext`),否则会被裁剪器移除。
@@ -184,6 +185,13 @@
 右键托盘图标 → **翻译设置…** 填写 DeepSeek API Key(在 DeepSeek 平台申请)后,
 在识别结果窗口点「翻译」:
 
+- **可改用本机模型**: 翻译设置里填「接口地址」即可指向任意 OpenAI 兼容服务
+  (Ollama 例 `http://127.0.0.1:11434/v1`,模型名如 `qwen3:4b`;LM Studio 填它显示的地址)。
+  此时文字不出本机、不需要 API Key;模型由你自己的服务提供,**不随本程序分发、不占 exe 体积**。
+  地址留空则仍走 DeepSeek 官方端点;
+- **可下载离线翻译包**: 勾选「使用本机离线翻译模型（中↔英，不联网）」→ 点「下载」，
+  从 ModelScope 取约 330 MB 的 OPUS-MT int8 模型（只下一次）。之后翻译完全离线、不需要 Key；
+  若模型未下完或目标语言不是中文/英文，会直接提示而**不会改走云端**；
 - 有选中文本时只翻译选区,未选中时翻译全部(与「复制」的范围语义一致);
 - **默认自动判断方向**: 中文原文译成英文、英文原文译成中文;也可在翻译设置里固定目标语言;
 - 多行/全部时译文在独立窗口显示(居中于结果窗口所在屏幕),可复制,`Esc` 关闭;
@@ -191,7 +199,8 @@
   鼠标悬停在块上点右侧「译」圆钮、右键菜单「翻译此块」、或选中该块后按 `T`;
   面板自带「复制译文」按钮,连点别的块会取消上一次请求,面板不会被旧结果覆盖;
 - 翻译**不占用单击**: 单击文本块仍然是复制,不需要在设置里二选一;
-- 首次点击会明确告知并询问是否允许把**文字**发送到 `api.deepseek.com` ——
+- 首次点击会明确告知并询问是否允许把**文字**发送到当前接口地址(默认 `api.deepseek.com`,
+  填了本机地址则显示本机主机名)——
   **不上传截图**,拒绝则不发送;同意状态可在翻译设置里撤销;
 - 单次最多翻译 8000 字,超出部分截断并在窗口标题标注;
 - 自动关闭思考模式(`thinking: disabled`),控制延迟与费用。
@@ -369,9 +378,13 @@ src/                      # 产品代码 (唯一的出货工程)
 ├── OcrSelection.cs       # 选词几何纯函数 (字符索引反解 / 多选阅读顺序名次)
 ├── OcrGlyphLayout.cs     # CTC 字符框布局 (真实字符边界/高亮; 不可用时回退权重)
 ├── AppSettings.cs        # 配置持久化 + AOT 安全的 JSON 源生成上下文
-├── TranslateClient.cs    # DeepSeek 翻译客户端 (请求/解析/错误映射; 源生成 JSON)
+├── TranslateClient.cs    # OpenAI 兼容翻译客户端 (默认 DeepSeek, 可指向本机; 请求/解析/错误映射; 源生成 JSON)
 ├── TranslateForm.cs      # 独立译文窗口 (只读/复制/Esc; 与结果窗口解耦)
-├── TranslateSettingsForm.cs # 翻译设置 (Key/模型/目标语言/同意状态)
+├── TranslateSettingsForm.cs # 翻译设置 (Key/接口地址/模型/目标语言/离线包/同意状态)
+├── OfflineTranslationPack.cs # 离线翻译包清单/SHA256/ModelScope 下载/安装状态
+├── MarianTranslator.cs   # OPUS-MT ONNX 推理 (spm↔vocab 桥、贪心解码、分句)
+├── LocalTranslation.cs   # 离线翻译入口 (方向判定/引擎缓存/禁止回退云端)
+├── OnnxNativeLoader.cs   # 单文件发布下解压并加载 onnxruntime.dll
 ├── ProtectedKey.cs       # API Key 的 DPAPI 加密/解密 (CryptProtectData)
 ├── ClipboardText.cs      # 剪贴板文本写入唯一入口 (统一 CRLF)
 ├── ClipboardImage.cs     # 剪贴板图片读取 + 异常分类 (Ok/NoImage/Busy/Failed)
@@ -389,7 +402,8 @@ src/                      # 产品代码 (唯一的出货工程)
 - **NativeAOT + 裁剪**: `IsAotCompatible=true`、`IlcInstructionSet=avx2`;OCR 引擎与模型通过程序集嵌入资源加载,需在 `TrimmerRootAssembly` 中显式保留(**两套模型程序集都要保留**,否则运行时切换会找不到资源),`PublishAot` 默认开启。
 - **AOT 安全的 JSON**: 配置用 `JsonSerializerContext` **源生成**序列化。直接用反射式 `JsonSerializer` 会在裁剪后运行时失败 —— 这是 NativeAOT 最常见的坑之一。翻译请求/响应同样走 `TranslateJsonContext`,不例外。
 - **翻译不改变离线主路径**: OCR 与标注代码不引用任何网络模块;只有结果窗口点「翻译」时才由独立 `TranslateClient` 发一次 HTTPS 请求。首次点击需知情同意,只发送 OCR 文字、不发送截图。
-- **翻译必须显式关闭思考模式**: DeepSeek 默认开启 thinking,`reasoning_content` 按输出 token 计费并显著拉长等待;请求体固定带 `{"thinking":{"type":"disabled"}}`,并对 429/503 只退避重试一次。
+- **翻译必须显式关闭思考模式**: DeepSeek 默认开启 thinking,`reasoning_content` 按输出 token 计费并显著拉长等待;请求体固定带 `{"thinking":{"type":"disabled"}}`,并对 429/503 只退避重试一次。该字段是 DeepSeek 专有的,自定义接口地址(本机模型)下整个字段不下发。
+- **接口地址非法时不得回退官方端点**: 用户填本机地址的本意是文字不出本机,静默改发 DeepSeek 属于隐私事故;非法地址直接报错。
 - **API Key 不明文落盘**: 设置文件在 `%LOCALAPPDATA%` 下、同机进程可读;Key 经 Windows DPAPI(CurrentUser)加密后以 Base64 写入 `translateApiKeyProtected`。换机器/账户解密失败时提示重新输入,绝不回退明文。
 - **模型档位切换**: `OcrService` 用 `_requestedProfile`(int,`Volatile` 读写)记录请求、`_loadedProfile` 记录实际已加载档位,两者不一致时在下一次识别中释放旧引擎并加载新模型。**取引擎与推理在同一个锁内完成**,避免切换时 `Dispose()` 打断另一线程正在进行的 `Run()`。
 - **热键可换不丢**: `HotKeyManager` 换键时**先注册新键,成功后才注销旧键**,失败则回滚保留原热键,避免"换失败导致两个热键都没了"。
@@ -430,13 +444,19 @@ src/                      # 产品代码 (唯一的出货工程)
 - 竖排文字仍不支持准确选词: 当前投影沿检测框顶边进行, 竖排行会回退到不准确的权重估算
 - **重复上次识别**只在本次运行内有效; 重启程序后需要重新框选一次。屏幕布局变化导致区域失效时会提示重新框选; 抓屏失败 (副屏休眠/锁屏) 会提示并写入 `last-error.log`
 - 仅支持 x64 Windows;发布产物与编译机架构绑定,换架构需重新 publish
-- 翻译需要联网并自备 DeepSeek API Key,离线环境不可用;单次最多 8000 字,非流式(译文一次性返回)
+- 翻译默认需要联网并自备 DeepSeek API Key;也可在翻译设置里指向本机 OpenAI 兼容服务(Ollama / LM Studio),此时文字不出本机、无需 Key;还可下载**离线翻译包**(OPUS-MT 中↔英 int8,约 330 MB)后完全离线翻译。单次最多 8000 字,非流式(译文一次性返回)
+- **离线翻译包**只支持中文与英文互译,逐句翻译(每句约 0.2~0.4 s,首句需加载模型约 2 s);两个方向都加载时约占 340 MB 内存。模型质量明显低于云端大模型,长段落/表格/代码标识符可能出现生硬译文
 - 翻译只发送 OCR 文字,不发送截图;但文字本身可能包含敏感信息,请自行判断是否使用该功能
 
 ## 关于「翻译」的结论
 
 **不内置本地翻译模型**;翻译通过可选的 DeepSeek API 提供(默认关闭、手动触发)。
 完整评审(5 条本地路径对比、接口核对、成本与风险)见 [docs/archive/translate-review.md](docs/archive/translate-review.md)。
+
+> 3.1 起提供**可选的离线翻译包**: OPUS-MT 中↔英 int8 ONNX 由用户首次开启时从 ModelScope
+> 下载到 `%LOCALAPPDATA%\SnipasteOCR\models\translate`(约 330 MB, 文件 SHA256 固定),
+> 程序本身仍不打包权重; ONNX Runtime 的原生库以嵌入资源形式放在 exe 内, 首次推理时解压到
+> `%LOCALAPPDATA%\SnipasteOCR\native`, 因此发布产物依然只有一个 exe。
 
 早期评估的是"把翻译模型打包进 exe",结论是**当前技术栈下不可行**:
 
@@ -459,9 +479,9 @@ src/                      # 产品代码 (唯一的出货工程)
 - `LMSupply.Translator`:包内不含模型,运行时从 HuggingFace 联网下载(违背离线)
 - `LocalAI.Translation` (NLLB):模型约 **1.5 GB**,依赖 `Microsoft.ML.OnnxRuntime.DirectML` **原生 DLL**(破坏单文件);且模型为 CC BY-NC 4.0 **仅限非商业**
 
-因此当前实现不往 exe 里塞翻译模型:单文件体积与离线识别承诺不变,翻译是显式的可选联网动作。
-若确实需要完全本地,可行路径是自建 OpenAI 兼容服务(Ollama / LM Studio)后把请求指向本机 ——
-这只需要增加 BaseUrl 配置,属于后续扩展点;当前版本固定 DeepSeek 官方端点。
+因此当前实现不往 exe 里塞翻译模型:单文件体积与离线识别承诺不变,翻译是显式的可选动作。
+若需要完全本地,可行路径是自建 OpenAI 兼容服务(Ollama / LM Studio)后把请求指向本机 ——
+翻译设置里已提供「接口地址」直接填即可;本程序不打包、不分发任何翻译模型。
 
 ## 依赖
 

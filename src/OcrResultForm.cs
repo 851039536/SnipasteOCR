@@ -2134,17 +2134,25 @@ public sealed class OcrResultForm : Form
             return;
         }
 
-        if (!EnsureTranslationReady(out string apiKey))
+        var settings = SettingsStore.Current;
+
+        // 离线模式不联网, 因此不需要"知情同意 + Key"这道门; 但离线包缺失时必须报错,
+        // 不能悄悄改走云端 (用户勾离线就是为了不出本机)。
+        string apiKey = "";
+        if (!settings.PreferOfflineTranslation && !EnsureTranslationReady(out apiKey))
             return;
 
-        var settings = SettingsStore.Current;
         string limited = TranslateClient.LimitInput(text, out bool truncated);
-        string model = string.IsNullOrWhiteSpace(settings.TranslateModel)
-            ? TranslateClient.DefaultModel
-            : settings.TranslateModel.Trim();
 
         // 目标语言默认「自动」: 中文译英文、英文译中文; 用户也可在设置里固定方向
         var direction = TranslateClient.ResolveDirection(limited, settings.TranslateTargetLanguage);
+
+        var run = BuildTranslator(limited, direction.Target, settings, apiKey, out string? setupError);
+        if (run is null)
+        {
+            SetStatus(setupError ?? "翻译不可用");
+            return;
+        }
 
         // 已有译文窗口时只激活, 不重新发请求:
         // Close() 只取消本地 HTTP, 不保证服务端停止计费; 连续点击会重复发送。
@@ -2156,7 +2164,7 @@ public sealed class OcrResultForm : Form
 
         var form = new TranslateForm(
             limited, direction.Label, truncated,
-            token => TranslateClient.TranslateAsync(limited, direction.Target, model, apiKey, token));
+            run);
         form.FormClosed += (_, _) =>
         {
             if (ReferenceEquals(_translateForm, form))
@@ -2175,6 +2183,31 @@ public sealed class OcrResultForm : Form
     }
 
     /// <summary>
+    /// 按设置选择翻译执行器。
+    ///
+    /// 离线模式 (PreferOfflineTranslation) 下**不提供云端回退**: 离线包缺失或目标语言不在
+    /// 中英范围内时返回 null + 可展示的错误, 由调用方停住 —— 用户勾"离线"就是为了不出本机,
+    /// 悄悄改发接口地址是隐私事故。
+    /// </summary>
+    private static Func<CancellationToken, Task<TranslateResult>>? BuildTranslator(
+        string text, string target, AppSettings settings, string apiKey, out string? error)
+    {
+        error = null;
+        if (settings.PreferOfflineTranslation)
+        {
+            if (!LocalTranslation.TryCreatePlan(text, target, out var plan, out error))
+                return null;
+            return token => LocalTranslation.RunAsync(plan, token);
+        }
+
+        string model = string.IsNullOrWhiteSpace(settings.TranslateModel)
+            ? TranslateClient.DefaultModel
+            : settings.TranslateModel.Trim();
+        string baseUrl = settings.TranslateBaseUrl;
+        return token => TranslateClient.TranslateAsync(text, target, model, apiKey, token, baseUrl);
+    }
+
+    /// <summary>
     /// 翻译前的两道门: 首次知情同意 + 可用的 API Key。
     /// 任一不满足都返回 false 并已在界面给出提示, 调用方直接停止。
     /// </summary>
@@ -2187,7 +2220,8 @@ public sealed class OcrResultForm : Form
             // 只在第一次点翻译时询问; 同意状态会落盘, 用户可在翻译设置里撤销
             var choice = MessageBox.Show(
                 this,
-                $"翻译需要联网：本次会把识别出的文字发送到 DeepSeek（{TranslateClient.Host}）进行翻译，不会上传截图。\n\n" +
+                $"翻译需要联网：本次会把识别出的文字发送到 {TranslateClient.DisplayHost(settings.TranslateBaseUrl)}" +
+                " 进行翻译，不会上传截图。\n\n" +
                 "识别本身仍然全程离线。是否继续？",
                 "翻译需要联网",
                 MessageBoxButtons.OKCancel,
@@ -2199,21 +2233,33 @@ public sealed class OcrResultForm : Form
             SettingsStore.Update(s => s.TranslateConsentGiven = true);
         }
 
-        if (ProtectedKey.TryUnprotect(settings.TranslateApiKeyProtected, out apiKey) &&
-            !string.IsNullOrWhiteSpace(apiKey))
+        if (TryReadTranslateKey(settings, out apiKey))
             return true;
 
         using var dlg = new TranslateSettingsForm();
         dlg.ShowDialog(this);
 
         settings = SettingsStore.Current;
-        if (ProtectedKey.TryUnprotect(settings.TranslateApiKeyProtected, out apiKey) &&
-            !string.IsNullOrWhiteSpace(apiKey))
+        if (TryReadTranslateKey(settings, out apiKey))
             return true;
 
         SetStatus("未配置 API Key，已打开翻译设置");
         apiKey = "";
         return false;
+    }
+
+    /// <summary>
+    /// 取可用的明文 Key。本机端点 (Ollama / LM Studio) 通常不校验 Key,
+    /// 因此只要是自定义接口地址就放行; 真需要鉴权时服务端会返回 401 并提示填 Key。
+    /// </summary>
+    private static bool TryReadTranslateKey(AppSettings settings, out string apiKey)
+    {
+        if (ProtectedKey.TryUnprotect(settings.TranslateApiKeyProtected, out apiKey) &&
+            !string.IsNullOrWhiteSpace(apiKey))
+            return true;
+
+        apiKey = "";
+        return TranslateClient.IsCustomEndpoint(settings.TranslateBaseUrl);
     }
 
     /// <summary>
@@ -2237,16 +2283,16 @@ public sealed class OcrResultForm : Form
             return;
         }
 
-        // 测试注入时跳过同意/Key: 不得联网, 也不得弹出会阻塞测试的模态框
+        var settings = SettingsStore.Current;
+
+        // 测试注入时跳过同意/Key: 不得联网, 也不得弹出会阻塞测试的模态框;
+        // 离线模式同样不需要 Key (它根本不发请求)
         string apiKey = "";
-        if (TranslateForTest is null && !EnsureTranslationReady(out apiKey))
+        if (TranslateForTest is null && !settings.PreferOfflineTranslation &&
+            !EnsureTranslationReady(out apiKey))
             return;
 
-        var settings = SettingsStore.Current;
         string limited = TranslateClient.LimitInput(source, out bool truncated);
-        string model = string.IsNullOrWhiteSpace(settings.TranslateModel)
-            ? TranslateClient.DefaultModel
-            : settings.TranslateModel.Trim();
         var direction = TranslateClient.ResolveDirection(limited, settings.TranslateTargetLanguage);
 
         // 连点别的块: 取消上一次请求, 否则旧译文可能在新的之后才回来并覆盖它
@@ -2260,9 +2306,22 @@ public sealed class OcrResultForm : Form
         SetTranslationBar(title, "正在翻译\u2026", error: false);
         SetStatus("正在翻译\u2026");
 
-        Func<CancellationToken, Task<TranslateResult>> run = TranslateForTest is { } fake
+        string? setupError = null;
+        Func<CancellationToken, Task<TranslateResult>>? run = TranslateForTest is { } fake
             ? token => fake(limited, token)
-            : token => TranslateClient.TranslateAsync(limited, direction.Target, model, apiKey, token);
+            : BuildTranslator(limited, direction.Target, settings, apiKey, out setupError);
+
+        if (run is null)
+        {
+            // 这一块的请求已取消: 恢复面板与状态栏, 不能留下"正在翻译…"的空面板
+            _barPending = false;
+            _barLine = -1;
+            SetTranslationBar("译文 · 不可用", setupError ?? "翻译不可用", error: true);
+            SetStatus(setupError ?? "翻译不可用");
+            cts.Dispose();
+            _clickTranslateCts = null;
+            return;
+        }
 
         _ = RunLineTranslationAsync(title, run, cts);
     }

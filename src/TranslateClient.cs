@@ -17,11 +17,12 @@ internal sealed record TranslateResult(
 }
 
 /// <summary>
-/// DeepSeek 翻译客户端。
+/// OpenAI 兼容的翻译客户端（默认 DeepSeek，可指向本机模型）。
 ///
 /// 关键取舍:
 /// - 非流式: 单屏文本几秒内返回, 省掉 SSE 解析与 AOT 下的额外复杂度;
 /// - 思考模式必须显式关闭: 官方默认开启, 会按输出 token 计费并显著拉长等待;
+///   但该字段是 DeepSeek 专有的, 自定义端点 (Ollama / LM Studio) 不认, 只在官方端点下发;
 /// - JSON 全部走源生成上下文: NativeAOT 裁剪后反射式序列化会在运行时失败;
 /// - 只上传 OCR 文本, 不上传截图/文件名; 请求与响应都不写日志。
 /// </summary>
@@ -29,7 +30,10 @@ internal static class TranslateClient
 {
     /// <summary>API 主机 (请求地址与界面提示共用, 换域名只改这一处)</summary>
     public const string Host = "api.deepseek.com";
-    public const string Endpoint = "https://" + Host + "/chat/completions";
+
+    /// <summary>官方端点; 自定义接口地址留空时使用</summary>
+    public const string OfficialEndpoint = "https://" + Host + "/chat/completions";
+
     public const string DefaultModel = AppSettings.DefaultTranslateModel;
 
     /// <summary>单次请求的最大输入字符数; 超出时截断并在界面提示, 避免一次截图产生意外费用</summary>
@@ -60,11 +64,21 @@ internal static class TranslateClient
     // 调用方的 CancellationToken 仍然可以随时提前中止 (窗口关闭)。
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
 
-    /// <summary>翻译文本; 网络/HTTP/解析错误都转成 <see cref="TranslateResult.Error"/>, 不向 UI 抛异常</summary>
+    /// <summary>
+    /// 翻译文本; 网络/HTTP/解析错误都转成 <see cref="TranslateResult.Error"/>, 不向 UI 抛异常。
+    /// <paramref name="baseUrl"/> 为 OpenAI 兼容接口地址, 留空 = DeepSeek 官方端点。
+    /// </summary>
     public static async Task<TranslateResult> TranslateAsync(
-        string text, string targetLanguage, string model, string apiKey, CancellationToken cancellationToken)
+        string text, string targetLanguage, string model, string apiKey,
+        CancellationToken cancellationToken, string baseUrl = "")
     {
-        if (string.IsNullOrWhiteSpace(apiKey))
+        // 地址非法必须直接报错, 不能回退官方端点: 用户填本机地址本意是不出网,
+        // 悄悄把文字发给 DeepSeek 属于隐私事故。
+        if (!TryResolveEndpoint(baseUrl, out _))
+            return TranslateResult.Fail("接口地址无效，请在托盘「翻译设置…」中填写以 http:// 或 https:// 开头的地址。");
+
+        // 本机模型通常不校验 Key; 只有官方端点才强制要求
+        if (string.IsNullOrWhiteSpace(apiKey) && !IsCustomEndpoint(baseUrl))
             return TranslateResult.Fail("未配置 API Key，请在托盘「翻译设置…」中填写。");
         if (string.IsNullOrWhiteSpace(text))
             return TranslateResult.Fail("没有可翻译的文本。");
@@ -79,7 +93,7 @@ internal static class TranslateClient
         {
             try
             {
-                using var request = BuildHttpRequest(modelName, target, text, apiKey, emphasize);
+                using var request = BuildHttpRequest(modelName, target, text, apiKey, emphasize, baseUrl);
                 using var response = await Http.SendAsync(
                     request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
                 string json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -121,14 +135,28 @@ internal static class TranslateClient
         return TranslateResult.Fail("翻译失败，请稍后重试。");
     }
 
-    /// <summary>构造 HTTP 请求 (单独拆出便于离线断言认证头与请求体)</summary>
+    /// <summary>构造 HTTP 请求 (单独拆出便于离线断言端点、认证头与请求体)</summary>
+    /// <remarks>
+    /// 调用方必须先用 <see cref="TryResolveEndpoint"/> 校验地址; 这里对非法地址回退官方端点,
+    /// 只是为了让离线断言有确定值, 不代表生产路径允许静默回退。
+    /// </remarks>
     internal static HttpRequestMessage BuildHttpRequest(
-        string model, string targetLanguage, string text, string apiKey, bool emphasize = false)
+        string model, string targetLanguage, string text, string apiKey,
+        bool emphasize = false, string baseUrl = "")
     {
-        var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        if (!TryResolveEndpoint(baseUrl, out string endpoint))
+            endpoint = OfficialEndpoint;
+        bool custom = endpoint != OfficialEndpoint;
+
+        var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+
+        // 本机模型一般不校验 Key: 空 Key 时不发 "Bearer " (多数网关会判成无效凭据)
+        if (!string.IsNullOrWhiteSpace(apiKey))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+
         request.Content = new StringContent(
-            BuildRequestBody(model, targetLanguage, text, emphasize), Encoding.UTF8, "application/json");
+            BuildRequestBody(model, targetLanguage, text, emphasize, disableThinking: !custom),
+            Encoding.UTF8, "application/json");
         return request;
     }
 
@@ -137,8 +165,11 @@ internal static class TranslateClient
     /// 文本在这里按 <see cref="MaxInputChars"/> 截断 —— 客户端自身负责上限,
     /// 不能只依赖 UI 调用 <see cref="LimitInput"/>, 否则新增调用方会绕过限制。
     /// <paramref name="emphasize"/> 用于"原样返回"后的重发: 加一句更硬的约束。
+    /// <paramref name="disableThinking"/> 只对 DeepSeek 官方端点有意义; 其专有字段
+    /// <c>thinking</c> 发给 Ollama / LM Studio 等严格校验的网关可能直接被判 400。
     /// </summary>
-    internal static string BuildRequestBody(string model, string targetLanguage, string text, bool emphasize = false)
+    internal static string BuildRequestBody(
+        string model, string targetLanguage, string text, bool emphasize = false, bool disableThinking = true)
     {
         string limited = LimitInput(text ?? "", out _);
 
@@ -152,7 +183,7 @@ internal static class TranslateClient
             Model = string.IsNullOrWhiteSpace(model) ? DefaultModel : model,
             Temperature = 0.2,
             MaxTokens = ComputeMaxTokens(limited.Length),
-            Thinking = new ThinkingOption { Type = "disabled" },
+            Thinking = disableThinking ? new ThinkingOption { Type = "disabled" } : null,
             Messages =
             [
                 new ChatMessage { Role = "system", Content = SystemPrompt },
@@ -207,12 +238,13 @@ internal static class TranslateClient
     }
 
     /// <summary>错误码 -> 用户可操作的中文提示</summary>
+    /// <remarks>文案保持与厂商无关: 自定义端点 (本机模型) 下说"DeepSeek 余额不足"会误导。</remarks>
     internal static string MapError(HttpStatusCode status, string? apiMessage) => (int)status switch
     {
-        401 => "API Key 无效或已过期，请在托盘「翻译设置…」中重新填写。",
-        402 => "DeepSeek 账户余额不足，请充值后重试。",
+        401 => "鉴权失败：API Key 无效或已过期（本机模型通常无需 Key）。",
+        402 => "翻译服务余额不足，请检查账户或改用本机模型。",
         429 => "请求过于频繁，请稍后重试。",
-        >= 500 => "DeepSeek 服务暂时不可用，请稍后重试。",
+        >= 500 => "翻译服务暂时不可用，请稍后重试。",
         400 or 422 => string.IsNullOrWhiteSpace(apiMessage)
             ? "翻译请求参数有误。"
             : $"翻译请求参数有误：{apiMessage}",
@@ -231,13 +263,57 @@ internal static class TranslateClient
     internal readonly record struct TranslationDirection(string Target, string Label, bool Auto);
 
     /// <summary>
-    /// 翻译是否已配置可用: 已同意联网且 Key 能解密。
+    /// 翻译是否已配置可用: 已同意联网且 (本机端点 或 Key 能解密)。
     /// 只读检查, 不弹任何对话框。
     /// </summary>
-    internal static bool IsReady(string protectedKey, bool consentGiven)
+    internal static bool IsReady(string protectedKey, bool consentGiven, string baseUrl = "")
         => consentGiven &&
-           ProtectedKey.TryUnprotect(protectedKey, out string key) &&
-           !string.IsNullOrWhiteSpace(key);
+           (IsCustomEndpoint(baseUrl) ||
+            (ProtectedKey.TryUnprotect(protectedKey, out string key) && !string.IsNullOrWhiteSpace(key)));
+
+    /// <summary>
+    /// 把配置里的接口地址解析成 chat/completions 端点。
+    ///
+    /// 留空 = 官方端点; 只接受 http/https 绝对地址; 已经带 /chat/completions 的不再重复追加
+    /// (用户常直接粘贴完整地址)。非法地址返回 false 而不是回退官方端点 ——
+    /// 静默回退会把本应只在本机处理的文字发给云端, 是隐私事故而不是"容错"。
+    /// </summary>
+    internal static bool TryResolveEndpoint(string? baseUrl, out string endpoint)
+    {
+        string raw = (baseUrl ?? "").Trim();
+        if (raw.Length == 0)
+        {
+            endpoint = OfficialEndpoint;
+            return true;
+        }
+
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out Uri? uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            endpoint = "";
+            return false;
+        }
+
+        string trimmed = raw.TrimEnd('/');
+        endpoint = trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : trimmed + "/chat/completions";
+        return true;
+    }
+
+    /// <summary>是否指向自定义端点 (本机 Ollama / LM Studio 等); 非法地址按"非自定义"处理</summary>
+    internal static bool IsCustomEndpoint(string? baseUrl)
+        => TryResolveEndpoint(baseUrl, out string endpoint) && endpoint != OfficialEndpoint;
+
+    /// <summary>界面文案用的主机名 (含非默认端口); 地址非法时如实说明, 不冒充官方</summary>
+    internal static string DisplayHost(string? baseUrl)
+    {
+        if (!TryResolveEndpoint(baseUrl, out string endpoint))
+            return "（接口地址无效）";
+
+        var uri = new Uri(endpoint);
+        return uri.IsDefaultPort ? uri.Host : $"{uri.Host}:{uri.Port}";
+    }
 
     /// <summary>
     /// 解析目标语言。配置为「自动」时按原文判断方向:
@@ -375,7 +451,10 @@ internal sealed class TranslateRequest
     public ChatMessage[] Messages { get; set; } = [];
     public double Temperature { get; set; }
     public int MaxTokens { get; set; }
-    public ThinkingOption Thinking { get; set; } = new();
+
+    /// <summary>思考模式开关; DeepSeek 专有, 自定义端点时整个字段不出现</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ThinkingOption? Thinking { get; set; }
 }
 
 /// <summary>一条对话消息 (system / user)</summary>

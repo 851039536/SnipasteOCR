@@ -76,6 +76,15 @@ public sealed class AppSettings
     public string TranslateApiKeyProtected { get; set; } = "";
 
     /// <summary>
+    /// OpenAI 兼容的接口地址; 留空表示 DeepSeek 官方端点。
+    ///
+    /// 为什么要这一项: 本机 Ollama / LM Studio 跑小型翻译模型时, 模型不进 exe、
+    /// 不占体积也不涉及模型许可, 却能得到完全离线的译文。地址由用户在翻译设置里填写,
+    /// 请求/解析/错误映射与云端共用同一份代码。
+    /// </summary>
+    public string TranslateBaseUrl { get; set; } = "";
+
+    /// <summary>
     /// 翻译模型名。默认值跟随 DeepSeek 官方当前模型, 但官方会调整/合并模型名,
     /// 因此放进配置而不是写死在请求代码或界面文案里。
     /// </summary>
@@ -88,10 +97,18 @@ public sealed class AppSettings
     public string TranslateTargetLanguage { get; set; } = AutoTranslateTarget;
 
     /// <summary>
-    /// 是否已同意把识别文字发送到 DeepSeek 翻译。
+    /// 是否已同意把识别文字发送到当前接口地址 (默认 DeepSeek, 可改为本机模型) 翻译。
     /// 默认 false: 首次点「翻译」时明确告知并询问, 拒绝则不发请求。
     /// </summary>
     public bool TranslateConsentGiven { get; set; }
+
+    /// <summary>
+    /// 翻译时优先使用本机离线模型 (OPUS-MT 中↔英, 首次使用需下载约 345MB)。
+    ///
+    /// 默认 false: 大部分用户只需要云端翻译, 不该被迫下载几百 MB 模型。
+    /// 开启后**不允许回退到云端** —— 见 <see cref="LocalTranslation"/> 的说明。
+    /// </summary>
+    public bool PreferOfflineTranslation { get; set; }
 
     /// <summary>跟随系统的开机自启</summary>
     public bool RunAtStartup { get; set; }
@@ -208,6 +225,8 @@ public static class SettingsStore
         // 这里必须兜底: 否则托盘打开翻译设置时 .Length 会抛 NullReferenceException。
         if (string.IsNullOrEmpty(s.TranslateApiKeyProtected))
             s.TranslateApiKeyProtected = "";
+        // 显式写 null 的接口地址会让界面 .Length / Trim 抛异常, 统一归一成空串 (= 官方端点)
+        s.TranslateBaseUrl = s.TranslateBaseUrl?.Trim() ?? "";
         if (string.IsNullOrWhiteSpace(s.TranslateModel))
             s.TranslateModel = AppSettings.DefaultTranslateModel;
         if (string.IsNullOrWhiteSpace(s.TranslateTargetLanguage))

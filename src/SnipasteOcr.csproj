@@ -49,6 +49,9 @@
     <PackageReference Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny" Version="1.0.1" />
     <!-- 两个 bundle 的方向分类 (CLS) 模型都来自该包, 切换模型时共用 -->
     <PackageReference Include="Sdcb.SimdPaddleOCR.Models.TextLineOrientation" Version="1.0.0" />
+    <!-- 离线翻译 (可选, 模型按需下载): ONNX 推理 + SentencePiece 分词 -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
   </ItemGroup>
 
   <!-- SimdPaddleOCR 通过嵌入资源加载模型, AOT 裁剪必须保留核心与模型程序集 -->
@@ -58,10 +61,34 @@
     <TrimmerRootAssembly Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Medium" />
     <TrimmerRootAssembly Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny" />
     <TrimmerRootAssembly Include="Sdcb.SimdPaddleOCR.Models.TextLineOrientation" />
+    <!-- ONNX Runtime 的托管封装在 AOT 下含大量 DllImport, 整体保留以免裁剪后加载模型失败 -->
+    <TrimmerRootAssembly Include="Microsoft.ML.OnnxRuntime" />
+    <TrimmerRootAssembly Include="Microsoft.ML.Tokenizers" />
     <!--
       可选: Sdcb.SimdPaddleOCR.ModelProvider 在 2.2.0 的传递依赖中存在, 当前三个 Models.* 已各自 root。
       取消注释前必须真跑一次 Medium↔Tiny 切换的 AOT 冒烟, 否则可能白增体积。
     -->
   </ItemGroup>
+
+  <!--
+    ONNX Runtime 的原生库不进发布目录: NativeAOT 会把 runtimes/win-x64/native/onnxruntime.dll
+    直接复制到 exe 旁边 (实测 +20MB, 破坏"单个 exe")。改为嵌入资源, 运行时由 OnnxNativeLoader
+    解压到 %LOCALAPPDATA%\SnipasteOCR\native\ 并加载。
+    路径里的版本号必须与上面的 PackageReference 同步。
+  -->
+  <ItemGroup Condition="Exists('$(NuGetPackageRoot)microsoft.ml.onnxruntime\1.32.0\runtimes\win-x64\native\onnxruntime.dll')">
+    <EmbeddedResource
+        Include="$(NuGetPackageRoot)microsoft.ml.onnxruntime\1.32.0\runtimes\win-x64\native\onnxruntime.dll"
+        LogicalName="SnipasteOcr.Native.OnnxRuntime.dll" />
+  </ItemGroup>
+
+  <!-- 嵌入之后还要把原生资产从发布清单里剔除, 否则 publish 目录仍会多出 onnxruntime*.dll/.lib -->
+  <Target Name="StripOnnxRuntimeNativeAssets" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish
+          Remove="@(ResolvedFileToPublish)"
+          Condition="$([System.String]::Copy('%(Filename)').StartsWith('onnxruntime'))" />
+    </ItemGroup>
+  </Target>
 
 </Project>

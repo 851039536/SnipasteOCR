@@ -201,10 +201,45 @@ internal static class TranslateCheck
         {
             using var request = TranslateClient.BuildHttpRequest(
                 TranslateClient.DefaultModel, "English", "x", "sk-test-abc");
-            Check(request.RequestUri?.ToString() == TranslateClient.Endpoint, "请求地址为官方端点");
+            Check(request.RequestUri?.ToString() == TranslateClient.OfficialEndpoint, "请求地址为官方端点");
             Check(request.Headers.Authorization?.Scheme == "Bearer" &&
                   request.Headers.Authorization.Parameter == "sk-test-abc", "认证头为 Bearer <key>");
             Check(request.Content?.Headers.ContentType?.MediaType == "application/json", "请求体为 JSON");
+        }
+
+        // ===== 9b. 自定义接口地址: 本机 Ollama / LM Studio 等 OpenAI 兼容端点 =====
+        {
+            Check(TranslateClient.TryResolveEndpoint("", out string official) &&
+                  official == TranslateClient.OfficialEndpoint, "接口地址留空时用官方端点");
+            Check(TranslateClient.TryResolveEndpoint("http://127.0.0.1:11434/v1/", out string local) &&
+                  local == "http://127.0.0.1:11434/v1/chat/completions", "本机地址补上 chat/completions");
+            Check(TranslateClient.TryResolveEndpoint(
+                      "http://127.0.0.1:11434/v1/chat/completions", out string full) &&
+                  full == "http://127.0.0.1:11434/v1/chat/completions", "完整地址不重复追加");
+            Check(!TranslateClient.TryResolveEndpoint("127.0.0.1:11434", out _), "缺少协议的地址判为非法");
+            Check(!TranslateClient.TryResolveEndpoint("ftp://host/v1", out _), "非 http(s) 地址判为非法");
+
+            Check(TranslateClient.DisplayHost("http://127.0.0.1:11434/v1") == "127.0.0.1:11434",
+                "提示文案带实际主机与非默认端口");
+            Check(TranslateClient.DisplayHost("") == TranslateClient.Host, "留空时提示文案为官方主机");
+            Check(TranslateClient.DisplayHost("不是地址") == "（接口地址无效）",
+                "非法地址不冒充官方主机");
+            Check(TranslateClient.IsCustomEndpoint("http://127.0.0.1:11434/v1"), "本机地址判为自定义端点");
+            Check(!TranslateClient.IsCustomEndpoint(""), "留空不是自定义端点");
+            Check(!TranslateClient.IsCustomEndpoint("不是地址"), "非法地址不当作自定义端点");
+
+            using var localReq = TranslateClient.BuildHttpRequest(
+                "qwen3:4b", "English", "你好", "", baseUrl: "http://127.0.0.1:11434/v1");
+            Check(localReq.RequestUri?.ToString() == "http://127.0.0.1:11434/v1/chat/completions",
+                "请求发往本机端点");
+            Check(localReq.Headers.Authorization is null, "本机模型没有 Key 时不发认证头");
+
+            string localBody = localReq.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            using var localDoc = JsonDocument.Parse(localBody);
+            Check(!localDoc.RootElement.TryGetProperty("thinking", out _),
+                "自定义端点不带 DeepSeek 专有的 thinking 字段");
+            Check(localDoc.RootElement.GetProperty("model").GetString() == "qwen3:4b",
+                "自定义端点的模型名原样下发");
         }
 
         // ===== 10. Key 掩码 =====
@@ -231,6 +266,10 @@ internal static class TranslateCheck
                 "未同意联网时翻译不可用");
             Check(!TranslateClient.IsReady("", consentGiven: true),
                 "空 Key 时翻译不可用");
+            Check(TranslateClient.IsReady("", consentGiven: true, baseUrl: "http://127.0.0.1:11434/v1"),
+                "本机端点不需要 Key 也能翻译");
+            Check(!TranslateClient.IsReady("", consentGiven: true, baseUrl: "不是地址"),
+                "接口地址非法时不当作可用");
         }
 
         // ===== 12. 设置默认值与旧配置兼容 =====
@@ -238,6 +277,7 @@ internal static class TranslateCheck
             var legacy = JsonSerializer.Deserialize("""{"clickToCopy":false}""",
                 SettingsJsonContext.Default.AppSettings)!;
             Check(legacy.TranslateApiKeyProtected == "", "旧配置缺 Key 字段时为空");
+            Check(legacy.TranslateBaseUrl == "", "旧配置缺接口地址时为空 (走官方端点)");
             Check(legacy.TranslateModel == "deepseek-flash", "旧配置缺模型时用默认值");
             Check(legacy.TranslateTargetLanguage == AppSettings.AutoTranslateTarget,
                 "旧配置缺目标语言时默认自动中↔英");
@@ -310,6 +350,57 @@ internal static class TranslateCheck
             Check(s.TranslateApiKeyProtected == "", "null Key 密文归一化为空串 (避免设置对话框空引用)");
             Check(s.TranslateModel == AppSettings.DefaultTranslateModel, "null 模型名回退默认值");
             Check(s.TranslateTargetLanguage == AppSettings.AutoTranslateTarget, "null 目标语言回退自动");
+        }
+
+        // ===== 15. 离线翻译包: 清单/路径/句子切分 + 引擎 (装了模型才跑真实推理) =====
+        {
+            Check(OfflineTranslationPack.Files(OfflineDirection.EnZh).Count == 7 &&
+                  OfflineTranslationPack.Files(OfflineDirection.ZhEn).Count == 7,
+                "每个方向列出 7 个模型文件");
+            Check(OfflineTranslationPack.Files(OfflineDirection.EnZh).All(f => f.Sha256.Length == 64),
+                "模型文件都带 SHA256");
+            Check(OfflineTranslationPack.TotalDownloadBytes > 300_000_000,
+                "两个方向合计下载量在 300MB 量级");
+            Check(OfflineTranslationPack.FileUrl(OfflineDirection.EnZh, "config.json")
+                    .StartsWith("https://www.modelscope.cn/api/v1/models/Xenova/opus-mt-en-zh/repo",
+                        StringComparison.Ordinal),
+                "下载地址指向 ModelScope 固定仓库");
+            Check(OfflineTranslationPack.DirectoryOf(OfflineDirection.ZhEn)
+                    .EndsWith(Path.Combine("SnipasteOCR", "models", "translate", "zh-en"),
+                        StringComparison.Ordinal),
+                "模型装在本机 LOCALAPPDATA 下");
+
+            var english = MarianText.SplitSentences("Hello world. Click OK to save. Is it done?");
+            Check(english.Count == 3 && english[1] == "Click OK to save.",
+                $"英文按句末标点切分 (实得 {english.Count} 句)");
+            var chinese = MarianText.SplitSentences("你好。点击「确定」保存！完成了吗？");
+            Check(chinese.Count == 3, $"中文按句末标点切分 (实得 {chinese.Count} 句)");
+            Check(MarianText.SplitSentences("Version 1.2 works.").Count == 1, "小数点不切句");
+            Check(MarianText.SplitSentences("").Count == 0, "空文本不产生句子");
+            Check(MarianText.SplitSentences(new string('a', 600)).Count > 1, "超长文本被硬切分");
+
+            Check(!LocalTranslation.TryCreatePlan("x", "日本語", out _, out string? unsupported) &&
+                  unsupported!.Contains("只支持"),
+                "离线包不支持中英以外的目标语言");
+
+            if (OfflineTranslationPack.IsFullyInstalled)
+            {
+                Check(LocalTranslation.TryCreatePlan(
+                        "Click OK to save the file.", "简体中文", out var plan, out _),
+                    "模型已安装时可生成本机翻译计划");
+                var result = LocalTranslation.RunAsync(plan, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                Check(result.Ok && result.Text.Length > 0,
+                    $"离线英译中返回译文 (实得 \"{result.Text}\")");
+                Check(result.Text.Any(c => c is >= '\u4E00' and <= '\u9FFF'),
+                    "离线英译中结果含汉字");
+            }
+            else
+            {
+                Check(!LocalTranslation.TryCreatePlan("x", "简体中文", out _, out string? missing) &&
+                      missing!.Contains("未安装"),
+                    "未安装模型时提示去设置里下载");
+            }
         }
 
         return runner.ToResult();
