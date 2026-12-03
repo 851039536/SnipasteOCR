@@ -44,6 +44,11 @@
 .PARAMETER NoZip
     打包时只复制文件到输出目录, 不生成 zip。
 
+.PARAMETER NoModels
+    不附带离线翻译模型。默认会把仓库根 models\ (或 %LOCALAPPDATA%\SnipasteOCR\models\)
+    里的 OPUS-MT 中↔英 int8 包复制进发布目录并打进 zip (约 330MB) —— 收到包就能完全离线翻译。
+    只做纯 exe 分发 (让用户自己下载模型) 时加这个开关, 产物体积会小 330MB。
+
 .PARAMETER NoLaunch
     发布成功后不自动启动产物。
     默认会启动 PublishDir 里的 SnipasteOcr.exe, 便于双击 publish.cmd 后直接验收;
@@ -81,6 +86,8 @@ param(
     [switch]$SelfTest,
     [switch]$IncludePdb,
     [switch]$NoZip,
+    # 默认附带离线翻译模型 (仓库根 models 或 AppData 里已下载的那份)
+    [switch]$NoModels,
     # 发布成功后不自动启动产物。默认启动 —— 双击 publish.cmd 就能立刻验收效果。
     [switch]$NoLaunch
 )
@@ -97,6 +104,9 @@ $ProjectPath = Join-Path $RepoRoot 'src\SnipasteOcr.csproj'
 $Rid         = 'win-x64'
 $PublishDir  = Join-Path $RepoRoot "src\bin\$Configuration\net10.0-windows\$Rid\publish"
 $ExePath     = Join-Path $PublishDir 'SnipasteOcr.exe'
+# 离线翻译模型母本: 放在仓库根而不是 bin 下, 否则每次清理都会把它一起删掉
+$ModelsMaster = Join-Path $RepoRoot 'models'
+$ModelsLegacy = Join-Path $env:LOCALAPPDATA 'SnipasteOCR\models'
 
 function Write-Step([string]$Text) { Write-Host "`n=== $Text ===" -ForegroundColor Cyan }
 function Write-Ok([string]$Text)   { Write-Host "  [OK] $Text"   -ForegroundColor Green }
@@ -256,10 +266,50 @@ if ($exeItem.Length -lt 100MB) {
 }
 
 # ---------------------------------------------------------------------------
+# 3.5 离线翻译模型 (默认附带)
+#    母本放仓库根 models\ 而不是 bin 下 —— 每次清理都会删 bin, 放那里必丢。
+#    也认 %LOCALAPPDATA% 里用户下载过的那份, 免得为了打包再下一遍 330MB。
+# ---------------------------------------------------------------------------
+Write-Step '离线翻译模型'
+
+$modelsSource = $null
+foreach ($candidate in @($ModelsMaster, $ModelsLegacy)) {
+    if (Test-Path (Join-Path $candidate 'translate\en-zh')) { $modelsSource = $candidate; break }
+}
+
+$withModels = $false
+if ($NoModels) {
+    Write-Host '  已按 -NoModels 跳过 (产物不含离线模型)' -ForegroundColor DarkGray
+}
+elseif (-not $modelsSource) {
+    Write-Warn '未找到离线翻译模型 (仓库根 models\ 或 %LOCALAPPDATA%\SnipasteOCR\models\)'
+    Write-Host '  将打包纯 exe: 翻译需联网或接本机 OpenAI 兼容服务' -ForegroundColor DarkGray
+}
+else {
+    $dstModels = Join-Path $PublishDir 'models'
+    if (Test-Path $dstModels) { Remove-Item $dstModels -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $dstModels | Out-Null
+    Copy-Item (Join-Path $modelsSource 'translate') $dstModels -Recurse -Force
+
+    $modelMB = [math]::Round(((Get-ChildItem $dstModels -Recurse -File |
+            Measure-Object -Property Length -Sum).Sum) / 1MB, 0)
+    Write-Ok "已复制离线翻译模型 $modelMB MB -> $dstModels"
+    $withModels = $true
+}
+
+# 打包说明里的翻译段落: 带模型与不带模型说法不同, 避免收包的人以为还要再下 330MB
+$offlineNote = if ($withModels) {
+    '翻译: 已附带离线模型(models\ 目录)。右键托盘图标 -> 翻译设置..., 勾选「使用本机离线翻译模型(中↔英)」即可完全离线翻译, 不需要联网, 也不需要 API Key。'
+}
+else {
+    '翻译: 可选联网功能, 默认关闭。可在翻译设置里接本机 OpenAI 兼容服务(Ollama / LM Studio), 或点「下载」获取离线模型(约 330 MB)后完全离线翻译。'
+}
+
+# ---------------------------------------------------------------------------
 # 4. 自检 (可选)
 # ---------------------------------------------------------------------------
 if ($SelfTest) {
-    Write-Step '离线自检 (627 项)'
+    Write-Step '离线自检 (625 项, 装了离线模型时 627 项)'
     & dotnet run --project (Join-Path $RepoRoot 'tests\AnnotationTests') -c $Configuration
     if ($LASTEXITCODE -ne 0) { throw "自检未通过 (exit $LASTEXITCODE)" }
     Write-Ok '自检通过'
@@ -285,6 +335,11 @@ if ($OutputDir) {
     Copy-Item $ExePath $pkgDir
     Write-Ok "已复制 SnipasteOcr.exe"
 
+    if (Test-Path (Join-Path $PublishDir 'models')) {
+        Copy-Item (Join-Path $PublishDir 'models') $pkgDir -Recurse
+        Write-Ok '已附带离线翻译模型 (models\)'
+    }
+
     if ($IncludePdb) {
         $pdb = Join-Path $PublishDir 'SnipasteOcr.pdb'
         if (Test-Path $pdb) { Copy-Item $pdb $pkgDir; Write-Ok '已附带 SnipasteOcr.pdb' }
@@ -303,10 +358,8 @@ SnipasteOCR ($stamp)
 右键托盘图标可切换识别模型(高精度 / 快速)、修改热键与翻译设置。
 
 系统要求: Windows 10 1809+ / 11 (x64), CPU 需支持 AVX2。
-识别全程离线, 模型已内嵌。
-翻译是可选联网功能, 默认关闭: 只有你点结果窗口的「翻译」才会把识别文字发送到 DeepSeek。
-在「翻译设置…」里把接口地址填成本机 OpenAI 兼容服务 (如 Ollama / LM Studio) 可完全离线翻译,
-模型由该服务提供, 不随本程序分发。
+识别全程离线, OCR 模型已内嵌。
+$offlineNote
 "@
     Set-Content -Path (Join-Path $pkgDir '使用说明.txt') -Value $readme -Encoding UTF8
     Write-Ok '已生成 使用说明.txt'

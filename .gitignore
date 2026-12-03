@@ -365,10 +365,13 @@ FodyWeavers.xsd
 _ref/
 
 
-# ��������ʱ�ļ�
+# 运行期临时文件
 .pid.txt
 
 
 # 发布打包输出
 dist/
 /.workbuddy
+
+# 离线翻译模型母本 (约 330MB): 打包时由 scripts/publish.ps1 复制进产物, 不入库
+/models/

@@ -60,7 +60,7 @@ src/                       产品代码 (唯一的出货工程, 也是唯一的 
   ClipboardImage.cs        剪贴板图片读取 + 异常分类 (Ok/NoImage/Busy/Failed; CLIPBRD_E_CANT_OPEN)
   AppLog.cs                最小崩溃日志 (last-error.log, 64KB 上限, 仅在未处理异常/启动失败时写)
   NativeMethods.cs         Win32 P/Invoke (消息/热键/窗口/菜单/托盘/输入模拟)
-tests/AnnotationTests/     离线自检, 627 项 (几何/标注拖拽约束/标注选中与手柄/选区整体平移/马克笔与序号/命中/历史/渲染/工具栏/尺寸徽标/放大镜取色/贴图布局/多屏定位/缩放平移/置信度展示/设置迁移/编辑框/OCR 后处理/表格中间模型/选词几何/双击选词/CTC 字符框/翻译客户端/译文面板布局/悬停译按钮布局/剪贴板异常分类)
+tests/AnnotationTests/     离线自检, 625 项(装了离线模型时 627 项) (几何/标注拖拽约束/标注选中与手柄/选区整体平移/马克笔与序号/命中/历史/渲染/工具栏/尺寸徽标/放大镜取色/贴图布局/多屏定位/缩放平移/置信度展示/设置迁移/编辑框/OCR 后处理/表格中间模型/选词几何/双击选词/CTC 字符框/翻译客户端/译文面板布局/悬停译按钮布局/剪贴板异常分类)
 tests/InteractiveTests/    交互自检, 226 项 (真实窗口 + 真实按键 + Ctrl 约束绘制 + 马克笔/序号 + 标注选中/拖动/层级/选区手柄/整体平移 + 贴图缩放/穿透 + 重复上次识别 + 拖拽实时尺寸 + 多屏定位 + 工具栏 tooltip + 提示文案 + 状态栏省略号 + 托盘菜单文案 + 结果窗口单击复制 + 悬停「译」翻译 + 图片下方译文面板 + 双击选词/三击选行 + 放大镜/取色 + DPI 基准 + CTC 选词 + 拖出收尾 + 缩放平移 + 置信度可视化 + 绘制缓存失效 + IME + 翻译窗口与居中 + Ctrl+回车直接识别 + 延时截图 + 贴图 DPI + 资源释放, 需要桌面会话)
 tools/DriveTest/           端到端驱动实际 exe (真实鼠标键盘事件 + 抓屏取证 + 校验导出图)
 ```
@@ -112,7 +112,7 @@ dotnet publish src/SnipasteOcr.csproj -c Release -r win-x64 --self-contained -p:
 ```
 
 ```powershell
-# 离线自检 (627 项), 无需桌面会话 —— 改完必跑
+# 离线自检 (装了离线模型时 627 项, 否则 625 项), 无需桌面会话 —— 改完必跑
 dotnet run --project tests/AnnotationTests              # 期望输出「全部通过」, 退出码 0
 dotnet run --project tests/AnnotationTests -- sample    # 额外输出八种标注样例图
 # 交互自检 (226 项) —— 需要可用的桌面会话
@@ -127,6 +127,15 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
 - 任何涉及**焦点、键盘输入、可见性**的行为 → 必须跑 `InteractiveTests`。
   **反射直接调用控件方法会绕过真实的焦点链与绘制路径**,会掩盖 bug,不能替代真实窗口验证。
 - 影响 AOT 裁剪或模型资源的改动 → 必须真跑一次 `publish` 并运行产物,**不能只看 `build` 通过**。
+
+### 打包 (`scripts/publish.ps1`)
+
+- **默认会把离线翻译模型一起打进包**: 母本在仓库根 `models\translate\`(约 330 MB, 已在 `.gitignore`),
+  脚本发布后复制到 `publish\models\` 再进 zip (产物约 350 MB)。纯 exe 分发用 `-NoModels`。
+- **母本不要放 `src\bin\...`**: 脚本每次清理都会删 `bin`, 放那里等于每次打包都要重下 330 MB。
+  仓库根没有时脚本会回退读 `%LOCALAPPDATA%\SnipasteOCR\models\`。
+- 脚本自身含中文, **必须保持 UTF-8 BOM**; 改动后用 `powershell -File` 真跑一次,
+  不要只靠编辑器/静态检查 (PS 5.1 按 ANSI 读取无 BOM 文件会直接语法错误)。
 
 ### AOT 发布环境 (只装 .NET SDK 不够)
 

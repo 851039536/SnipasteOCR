@@ -299,13 +299,14 @@ dotnet publish src/SnipasteOcr.csproj -c Release -r win-x64 --self-contained -p:
 | 参数 | 作用 |
 | --- | --- |
 | *(无参数)* | 发布 + 打包到 `dist\`(`-OutputDir` 默认即 `dist`) |
-| `-SelfTest` | 发布后跑离线自检(627 项,无需桌面会话)。**正式出包建议带上** |
+| `-SelfTest` | 发布后跑离线自检(装了离线模型时 627 项,否则 625 项,无需桌面会话)。**正式出包建议带上** |
 | `-OutputDir <目录>` | 打包输出目录,默认 `dist`;传 `''` 则只发布不打包 |
 | `-IncludePdb` | 打包时附带 46MB 调试符号(默认不带,分发不需要) |
 | `-NoZip` | 只输出目录,不压缩 |
 | `-SkipClean` | 跳过清理。省几十秒,但 `LNK1104` 会原样复现 |
 | `-NoLaunch` | 发布成功后**不**自动启动产物。默认会启动,便于双击 `publish.cmd` 后立刻验收;只想出包时加这个开关 |
 | `-Configuration <配置>` | 构建配置,默认 `Release` |
+| `-NoModels` | 不附带离线翻译模型。默认会把仓库根 `models\translate\` 复制进 `publish\` 与 zip(约 330 MB,zip 约 350 MB) |
 
 > 脚本不受调用目录限制(以自身位置推导仓库根),但需 **PowerShell 5.1+**。
 > 它**不会**覆盖 `IlcInstructionSet=avx2`,也**不会**使用 `-p:PublishSingleFile=true` —— 这两点都会破坏产物品质。
@@ -315,8 +316,13 @@ dotnet publish src/SnipasteOcr.csproj -c Release -r win-x64 --self-contained -p:
 > `publish.cmd` 由 `cmd.exe` 解析,**必须是不带 BOM 的 GBK + CRLF 行尾**
 > (LF 行尾会让 cmd.exe 吞掉行首字符)。`.gitattributes` 已用 `*.cmd text eol=crlf` 固定行尾。
 
-产物位于 `src/bin/Release/net10.0-windows/win-x64/publish/`,该目录下只有 `SnipasteOcr.exe`(约 163 MB)与 `SnipasteOcr.pdb`,
+产物位于 `src/bin/Release/net10.0-windows/win-x64/publish/`,该目录下只有 `SnipasteOcr.exe`(约 196 MB)与 `SnipasteOcr.pdb`,
 前者单文件即可分发,`.pdb` 是调试符号,**不必随包发布**。
+
+> **离线翻译模型怎么进包**: 母本放仓库根 `models\translate\`(约 330 MB,**已在 `.gitignore`**,不入库)。
+> `publish.ps1` 发布后会把它复制进 `publish\models\` 并打进 zip —— 收到包的人勾选「使用本机离线翻译模型」
+> 就能完全离线翻译。只需要纯 exe 分发时加 `-NoModels`(产物约 196 MB,用户可自行在设置里下载模型)。
+> 脚本也认 `%LOCALAPPDATA%\SnipasteOCR\models\`(旧版下载位置),不必为了打包再下一遍。
 
 > 发布踩坑:若报 `LNK1104: 无法打开文件 "…\native\SnipasteOcr.exe"`,通常是上一次构建在
 > `src/bin/Release/net10.0-windows/win-x64/native/` 里留了残留文件(或 exe 仍在运行占用文件)。
@@ -329,7 +335,7 @@ dotnet publish src/SnipasteOcr.csproj -c Release -r win-x64 --self-contained -p:
 标注引擎的几何、命中测试、撤销栈、渲染与交互都有自动化验证。两个工程都**链接产品源码**而非复制,保证验证对象即实际出货代码:
 
 ```powershell
-# 1) 离线自检 (627 项): 几何 / 标注拖拽约束 / 标注选中与手柄 / 马克笔与序号 / 命中 / 历史 / 像素级渲染 / 工具栏布局 / 尺寸徽标 / 贴图布局 / 设置迁移 / 文字编辑框 / OCR 后处理 / 表格中间模型 / 选词几何 / CTC 字符框 / 翻译客户端 / 译文面板布局 / 悬停译按钮布局 / 剪贴板异常分类
+# 1) 离线自检 (625 项(装了离线模型时 627 项)): 几何 / 标注拖拽约束 / 标注选中与手柄 / 马克笔与序号 / 命中 / 历史 / 像素级渲染 / 工具栏布局 / 尺寸徽标 / 贴图布局 / 设置迁移 / 文字编辑框 / OCR 后处理 / 表格中间模型 / 选词几何 / CTC 字符框 / 翻译客户端 / 译文面板布局 / 悬停译按钮布局 / 剪贴板异常分类
 dotnet run --project tests/AnnotationTests                  # 无需桌面会话
 dotnet run --project tests/AnnotationTests -- sample        # 额外输出一张八种标注的样例图, 便于目视确认
 
