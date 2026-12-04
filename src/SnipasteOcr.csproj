@@ -75,12 +75,26 @@
     直接复制到 exe 旁边 (实测 +20MB, 破坏"单个 exe")。改为嵌入资源, 运行时由 OnnxNativeLoader
     解压到 %LOCALAPPDATA%\SnipasteOCR\native\ 并加载。
     路径里的版本号必须与上面的 PackageReference 同步。
+
+    注意 NuGetPackageRoot 可能**不带尾部反斜杠** (本机实测 "D:\Nuget\.nuget\packages"),
+    直接拼 "packagesmicrosoft.ml.onnxruntime\..." 会让 Exists 恒为 false —— 资源从未嵌入,
+    发布产物里只剩 System32 的同名 DLL, 运行时抛 OrtGetApiBase 入口点缺失。
+    因此这里显式补分隔符; 多一个反斜杠在 Windows 路径里无害。
   -->
-  <ItemGroup Condition="Exists('$(NuGetPackageRoot)microsoft.ml.onnxruntime\1.32.0\runtimes\win-x64\native\onnxruntime.dll')">
+  <PropertyGroup>
+    <OnnxRuntimeNativeDll>$(NuGetPackageRoot)\microsoft.ml.onnxruntime\1.32.0\runtimes\win-x64\native\onnxruntime.dll</OnnxRuntimeNativeDll>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(OnnxRuntimeNativeDll)')">
     <EmbeddedResource
-        Include="$(NuGetPackageRoot)microsoft.ml.onnxruntime\1.32.0\runtimes\win-x64\native\onnxruntime.dll"
+        Include="$(OnnxRuntimeNativeDll)"
         LogicalName="SnipasteOcr.Native.OnnxRuntime.dll" />
   </ItemGroup>
+
+  <!-- 资源没找到时必须让构建失败, 不能发布一个"看起来正常、翻译必崩"的 exe -->
+  <Target Name="EnsureOnnxRuntimeEmbedded" BeforeTargets="PrepareForBuild"
+          Condition="'$(PublishAot)' == 'true' and !Exists('$(OnnxRuntimeNativeDll)')">
+    <Error Text="找不到 onnxruntime.dll：$(OnnxRuntimeNativeDll)。请先 restore，或检查 NuGetPackageRoot。" />
+  </Target>
 
   <!-- 嵌入之后还要把原生资产从发布清单里剔除, 否则 publish 目录仍会多出 onnxruntime*.dll/.lib -->
   <Target Name="StripOnnxRuntimeNativeAssets" AfterTargets="ComputeFilesToPublish">

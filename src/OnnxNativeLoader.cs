@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace SnipasteOcr;
@@ -9,7 +10,15 @@ namespace SnipasteOcr;
 /// 为什么需要这一层: NativeAOT 发布不认识 ONNX Runtime 的 `runtimes/win-x64/native/*` 资产,
 /// 会把 `onnxruntime.dll` 直接摆到 exe 旁边 —— 发布目录就不再是"一个 exe"。
 /// csproj 里把该 DLL 收进嵌入资源、并从发布清单剔除, 这里在首次推理前解压到
-/// `%LOCALAPPDATA%\SnipasteOCR\native\`, 再用 <see cref="NativeLibrary"/> 加载。
+/// `%LOCALAPPDATA%\SnipasteOCR\native\`, 再用 <see cref="NativeLibrary"/> 加载并注册解析器。
+///
+/// 两个必须知道的细节 (都实测踩过):
+/// 1. **解析器要注册在 Microsoft.ML.OnnxRuntime 程序集上**, 不是本程序集 ——
+///    `[DllImport("onnxruntime")]` 写在 OnnxRuntime 的原生封装里, 注册到错误程序集等于没注册。
+/// 2. **不能让默认解析兜底**: Windows 的 DLL 搜索会命中 `C:\Windows\System32\onnxruntime.dll`
+///    (其它软件装的版本), 它能被加载但缺少 `OrtGetApiBase`, 报错是
+///    "Unable to find an entry point named 'OrtGetApiBase'" —— 与"没装模型"毫无关系, 极难排查。
+///    因此在 AOT 单文件下没有嵌入资源时必须直接抛出明确错误。
 ///
 /// 非 AOT (Debug/测试工程) 下没有这个资源, 方法直接返回, 由默认 DllImport 解析 bin 目录里的副本。
 /// 解压按字节数判断是否已是最新: 升级包后大小变化会重写, 不会拿旧版本 DLL 跑新托管封装。
@@ -37,14 +46,26 @@ internal static class OnnxNativeLoader
             var assembly = typeof(OnnxNativeLoader).Assembly;
             using var resource = assembly.GetManifestResourceStream(ResourceName);
             if (resource is null)
-                return;   // 非单文件发布: 原生库就在输出目录, 交给默认解析
+            {
+                // 测试/调试: 原生库在输出目录, 默认解析可用
+                if (RuntimeFeature.IsDynamicCodeSupported)
+                    return;
+
+                // AOT 单文件: 没有本地副本, 默认解析只会找到 System32 里的同名 DLL 并抛入口点错误
+                throw new InvalidOperationException(
+                    "发布产物缺少内嵌的 onnxruntime.dll（NativeAOT 资源未打包），离线翻译不可用。");
+            }
 
             string path = Extract(resource);
             if (path.Length == 0)
-                return;
+                throw new InvalidOperationException(
+                    "无法释放 onnxruntime.dll（目录只读或被安全软件拦截），离线翻译不可用。");
 
             _handle = NativeLibrary.Load(path);
-            NativeLibrary.SetDllImportResolver(assembly, Resolve);
+
+            // 关键: DllImport 位于 Microsoft.ML.OnnxRuntime 程序集, 解析器必须注册在它上面
+            var onnxAssembly = typeof(Microsoft.ML.OnnxRuntime.SessionOptions).Assembly;
+            NativeLibrary.SetDllImportResolver(onnxAssembly, Resolve);
         }
     }
 
@@ -83,7 +104,7 @@ internal static class OnnxNativeLoader
         }
         catch
         {
-            // 目录只读/被杀软占用: 退回默认解析 (若发布了独立 DLL 仍可用)
+            // 目录只读/被杀软占用: 调用方会把它转成可展示的错误
             return "";
         }
     }

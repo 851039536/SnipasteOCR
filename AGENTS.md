@@ -1,6 +1,6 @@
 # AGENTS.md — SnipasteOCR
 
-仿 Snipaste 的截图 OCR / 标注小工具。.NET 10 WinForms + **NativeAOT**,发布为单个原生 exe(约 168 MB),
+仿 Snipaste 的截图 OCR / 标注小工具。.NET 10 WinForms + **NativeAOT**,发布为单个原生 exe(约 188 MB),
 OCR 引擎与中文模型全部内嵌,**识别完全离线**;翻译是可选联网功能(默认关闭,只有点「翻译」才调用 DeepSeek API)。
 
 用户文档见 [README.md](README.md)(功能、热键、模型档位、准确率实测数据)。本文件只写给改代码的 Agent。
@@ -503,6 +503,18 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
   剔除 `onnxruntime*`, 运行时由 `OnnxNativeLoader.EnsureLoaded()` 解压到
   `%LOCALAPPDATA%\SnipasteOCR\native` 并注册 `DllImportResolver`。
   **改包版本时两处版本号要一起改**, 且必须真跑一次 AOT 发布并运行产物验证。
+  这条链上有三个实测坑, 缺一个都会表现为"翻译必崩"且报错完全指错方向:
+  ① `$(NuGetPackageRoot)` **可能不带尾部反斜杠** (本机为 `D:\Nuget\.nuget\packages`),
+     写成 `$(NuGetPackageRoot)microsoft.ml.onnxruntime\...` 会让 `Exists` 恒为 false,
+     ONNX 资源**从未嵌入**; exe 照常启动, 直到点翻译才报
+     `Unable to find an entry point named 'OrtGetApiBase'` —— 因为默认 DLL 搜索命中了
+     `C:\Windows\System32\onnxruntime.dll` (其它软件装的版本)。csproj 现在用显式
+     `OnnxRuntimeNativeDll` 属性并在 AOT 构建期 `Error` 兜底; 发布后 exe 应比无资源时大约 20 MB,
+     体积没变就说明又没嵌进去。
+  ② `SetDllImportResolver` 必须注册在 **`Microsoft.ML.OnnxRuntime` 程序集**上, 不是本程序集:
+     `[DllImport("onnxruntime")]` 写在 OnnxRuntime 的托管封装里, 注册到本程序集等于没注册。
+  ③ AOT 单文件下资源缺失时**必须抛明确错误**, 不能回退默认解析 —— 否则只会得到上面那条
+     入口点异常, 与"模型没装/路径不对"完全无关。
 - **翻译不占用单击**: 单击永远是"选中 + 复制"。悬停按钮画在检测框外侧, 因此指针移上去时
   `HitTest` 会返回 -1 —— 命中必须靠 `TranslateHoverButton.Compute` 的粘滞区 (`Hover`) 把行号留住,
   否则按钮会在指针碰到的瞬间消失。点击也在**松手**时触发 (`_hintPressLine`),

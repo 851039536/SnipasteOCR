@@ -814,7 +814,7 @@ print(resp.choices[0].message.content)
 - 离线自检：**744 项全绿**（无离线模型）；安装两方向离线包后为 746 项，翻译分支会走真实推理。
 - 交互自检：**240 项中 238 通过**；失败的两项是 `Shift+单击` 用例，**在未改动的基线上同样失败**
   （已用 `git stash` 对照），属于本机桌面 Shift 键状态的环境问题，与本改动无关。
-- **AOT publish 成功**：发布目录仍只有 `SnipasteOcr.exe` 与 `.pdb`（运行期才会按需创建 `models\translate`）；exe 从 171,419,648 字节增至 **176,318,464 字节**（+4.9 MB，含 HTTP/JSON/DTO 与下载路径修复）。
+- **AOT publish 成功**：发布目录仍只有 `SnipasteOcr.exe` 与 `.pdb`（运行期才会按需创建 `models\translate`）；exe 为 **196,921,344 字节**（171,419,648 → 196,921,344，+25.5 MB；其中约 20.6 MB 是此前“以为已嵌入、实际从未嵌入”的 onnxruntime.dll）。
 
 **附加修复（2026-12-04，用户反馈“下载模型 404”）**
 
@@ -828,6 +828,12 @@ print(resp.choices[0].message.content)
 4. **验证**：用产品代码 `DownloadAsync` 完整下载两个方向（330 MiB）到
    `%LOCALAPPDATA%\SnipasteOCR\models\translate`，哈希校验通过；随后离线自检 746 项全绿
    （含真实 Marian 推理）。
+5. **离线翻译入口点错误（2026-12-04 第二次反馈）**：`$(NuGetPackageRoot)` 不带尾部反斜杠，
+   csproj 的 `Exists('$(NuGetPackageRoot)microsoft...')` 恒为 false → `onnxruntime.dll`
+   从未嵌入；AOT 下默认 DLL 搜索命中 `C:\Windows\System32\onnxruntime.dll`，报
+   `Unable to find an entry point named 'OrtGetApiBase'`。修正路径拼接并加构建期硬校验；
+   `SetDllImportResolver` 改注册到 `Microsoft.ML.OnnxRuntime` 程序集；AOT 缺资源时直接抛明确错误。
+   产物实测：英文→中文、中文→英文均返回译文，`/health` 报 `offlineInstalled=true`。
 
 **未做（按计划留待后续）**
 
