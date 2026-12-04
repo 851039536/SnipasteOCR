@@ -231,12 +231,26 @@ internal static class LocalApiCheck
                 "chat 响应使用 completion_tokens");
         }
 
-        var request = LocalApiJson.TryReadTranslate("{\"text\":\"Hello\",\"target\":\"zh\",\"unknown\":1}");
-        check(request is { Text: "Hello", Target: "zh" }, "翻译请求解析并忽略未知字段");
-        check(LocalApiJson.TryReadTranslate("not-json") is null, "非法 JSON 返回 null 而不是抛异常");
+        var request = LocalApiJson.TryReadTranslate("{\"text\":\"Hello\",\"target\":\"zh\",\"unknown\":1}",
+            out string? ignoredError);
+        check(request is { Text: "Hello", Target: "zh" } && ignoredError is null,
+            "翻译请求解析并忽略未知字段");
+        check(LocalApiJson.TryReadTranslate("not-json", out string? syntaxError) is null &&
+              syntaxError == "请求体不是合法的 JSON。",
+            "非法 JSON 返回 null 与语法错误说明, 而不是抛异常");
+
+        // OpenAI 兼容客户端会把 content 写成数组: 那是合法 JSON, 一律回"不是合法的 JSON"会把人
+        // 带去检查自己的 JSON 格式。这里要求说明具体字段路径。
+        check(LocalApiJson.TryReadChat(
+                  "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]}",
+                  out string? fieldError) is null &&
+              fieldError is not null &&
+              fieldError.Contains("$.messages[0].content", StringComparison.Ordinal),
+            "字段类型不符合约定时说明具体路径 (content 必须是字符串)");
 
         var chatRequest = LocalApiJson.TryReadChat("{\"model\":\"snipaste-en\",\"stream\":true," +
-                                                   "\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}]}");
+                                                   "\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}]}",
+            out _);
         check(chatRequest is { Stream: true, Messages.Length: 1 }, "chat 请求解析 (含 stream)");
 
         string models = LocalApiJson.Models(new LocalApiModelList
@@ -521,17 +535,42 @@ internal static class LocalApiCheck
                    "{\"messages\":[{\"role\":\"system\",\"content\":\"ignored\"}]}"))
             check((int)noUser.StatusCode == 400, "没有 user 消息返回 400");
 
-        // 以下用裸 TCP: 需要构造 HttpClient 不会发的非法头
-        string Raw(string request)
+        // 以下用裸 TCP: 需要构造 HttpClient 不会发的非法头, 或需要把整个请求体一次写完
+        string Raw(string request, int settleMilliseconds = 0)
         {
             using var client = new TcpClient();
             client.Connect(IPAddress.Loopback, port);
+            // 超时必须有: 服务端一旦回归成"不响应", 自检应该给一条 FAIL, 而不是在这里挂死
+            client.ReceiveTimeout = 5000;
+            client.SendTimeout = 5000;
             using NetworkStream stream = client.GetStream();
             byte[] bytes = Encoding.UTF8.GetBytes(request);
             stream.Write(bytes, 0, bytes.Length);
             stream.Flush();
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            return reader.ReadToEnd();
+
+            // 让服务端先把响应写出来、再关闭连接, 复现"响应写完就 close"的 RST 竞态
+            if (settleMilliseconds > 0)
+                Thread.Sleep(settleMilliseconds);
+
+            using var received = new MemoryStream();
+            var buffer = new byte[4096];
+            try
+            {
+                while (true)
+                {
+                    int read = stream.Read(buffer, 0, buffer.Length);
+                    if (read <= 0)
+                        break;
+                    received.Write(buffer, 0, read);
+                }
+            }
+            catch (IOException)
+            {
+                // 读超时 / 连接被重置: 保留已收到的字节并加标记, 让断言失败而不是让自检挂住
+                return Encoding.UTF8.GetString(received.ToArray()) + "<read-failed>";
+            }
+
+            return Encoding.UTF8.GetString(received.ToArray());
         }
 
         string authLine = "Authorization: Bearer " + token + "\r\n";
@@ -553,6 +592,27 @@ internal static class LocalApiCheck
                   "Content-Type: application/json\r\nContent-Length: 300000\r\n\r\n")
               .StartsWith("HTTP/1.1 413", StringComparison.Ordinal),
             "超大请求体返回 413 (不读体)");
+
+        // 提前拒绝 (401/413/415) 时服务端也必须把请求体排空再关闭: 直接 close 会让 Windows 用 RST
+        // 代替 FIN, 客户端一个字节都读不到 (实测 3KB 体即可复现)。
+        //
+        // 为什么用裸 TCP 并在发完后停一下再读: HttpClient 读得太快, 有时会赢下"响应先到、RST 后到"
+        // 这个竞态, 断言就失去守门意义。停一下再读才是稳定的复现方式。
+        string plainReply = Raw("POST /v1/translate HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n" + authLine +
+                                "Content-Type: text/plain\r\nContent-Length: 8192\r\n\r\n" + new string('a', 8192),
+                                settleMilliseconds: 150);
+        check(plainReply.StartsWith("HTTP/1.1 415", StringComparison.Ordinal),
+            "8KB 非 JSON 请求体仍能收到 415 (响应不被 RST 吞掉; 实得 \"" +
+            plainReply[..Math.Min(48, plainReply.Length)] + "\")");
+
+        // 413 最严重: 客户端还在发体, 服务端已经拒绝; 而且这里 Content-Length 超过上限,
+        // 走的是"长度未知, 尽力排空"那条分支 —— 不排空必然被 RST 吞掉
+        check(Raw("POST /v1/translate HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n" + authLine +
+                  "Content-Type: application/json\r\nContent-Length: 300000\r\n\r\n" + new string('a', 300000),
+                  settleMilliseconds: 150)
+              .StartsWith("HTTP/1.1 413", StringComparison.Ordinal),
+            "带 300KB 体的超大请求仍能收到 413 (不读体也不吞响应)");
+
 
         // 停止后端口必须释放, 且能重新绑定 (设置里改端口/退出都依赖这一点)
         server.Stop();

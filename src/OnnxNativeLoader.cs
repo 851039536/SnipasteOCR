@@ -41,31 +41,41 @@ internal static class OnnxNativeLoader
         {
             if (_loaded)
                 return;
-            _loaded = true;
 
             var assembly = typeof(OnnxNativeLoader).Assembly;
             using var resource = assembly.GetManifestResourceStream(ResourceName);
             if (resource is null)
             {
-                // 测试/调试: 原生库在输出目录, 默认解析可用
+                // 测试/调试: 原生库在输出目录, 默认解析可用 (这里可以置位, 省掉每次翻译的白查)
                 if (RuntimeFeature.IsDynamicCodeSupported)
+                {
+                    _loaded = true;
                     return;
+                }
 
-                // AOT 单文件: 没有本地副本, 默认解析只会找到 System32 里的同名 DLL 并抛入口点错误
+                // AOT 单文件: 没有本地副本, 默认解析只会找到 System32 里的同名 DLL 并抛入口点错误。
+                // 失败**不置位**: 否则第二次翻译会静默走默认解析, 又变回那条 OrtGetApiBase 错误,
+                // 把本次修复的明确提示吞掉; 用户装好/修好之后也应该有机会重试。
                 throw new InvalidOperationException(
                     "发布产物缺少内嵌的 onnxruntime.dll（NativeAOT 资源未打包），离线翻译不可用。");
             }
 
             string path = Extract(resource);
             if (path.Length == 0)
+            {
+                // 同上: 目录只读/杀软占用往往是暂时的, 不能让一次失败把整个进程的离线翻译钉死
                 throw new InvalidOperationException(
                     "无法释放 onnxruntime.dll（目录只读或被安全软件拦截），离线翻译不可用。");
+            }
 
             _handle = NativeLibrary.Load(path);
 
             // 关键: DllImport 位于 Microsoft.ML.OnnxRuntime 程序集, 解析器必须注册在它上面
             var onnxAssembly = typeof(Microsoft.ML.OnnxRuntime.SessionOptions).Assembly;
             NativeLibrary.SetDllImportResolver(onnxAssembly, Resolve);
+
+            // 只有解析器真的注册成功才算"已加载": 置位后再抛异常会让后续调用误以为可以用
+            _loaded = true;
         }
     }
 

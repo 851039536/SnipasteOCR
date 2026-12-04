@@ -29,6 +29,15 @@ internal sealed class LocalApiServer : IDisposable
     /// <summary>单次翻译的超时 (秒)</summary>
     public const int TranslateTimeoutSeconds = 60;
 
+    /// <summary>
+    /// 提前拒绝时最多排空多少请求体字节 (请求体上限 256KB, 留足余量)。
+    /// 见 <see cref="RespondAndDrainAsync"/> 的说明 —— 不排空就会用 RST 吞掉自己刚写的响应。
+    /// </summary>
+    private const int MaxDrainBytes = 1024 * 1024;
+
+    /// <summary>排空等多久就放弃 (毫秒); 排空只是为了让客户端能读到响应, 不值得多等</summary>
+    private const int DrainTimeoutMilliseconds = 300;
+
     private readonly object _lifecycle = new();
     private readonly object _connectionsLock = new();
     private readonly List<Task> _connections = [];
@@ -228,25 +237,33 @@ internal sealed class LocalApiServer : IDisposable
                 if (head is null)
                     return; // 对端什么都没发就断开
 
+                // 解析请求头时可能顺手把请求体开头一起读走了: 那部分已离开 socket,
+                // 提前拒绝时不能重复排空 (见下面 unreadBody 的计算)。
+                long leftover = Math.Max(0, head.Value.TotalRead - Math.Max(0, head.Value.Length));
+
                 if (head.Value.Length < 0)
                 {
-                    await RespondAsync(stream, Fail(400, "请求头超过 16 KB 上限。", "header_too_large"),
-                        serverToken).ConfigureAwait(false);
+                    await RespondAndDrainAsync(stream, Fail(400, "请求头超过 16 KB 上限。", "header_too_large"),
+                        unreadBody: -1, serverToken).ConfigureAwait(false);
                     return;
                 }
 
                 if (!LocalApiHttp.TryParseHead(head.Value.Buffer, head.Value.Length, out var parsed, out var failure))
                 {
-                    await RespondAsync(stream, Fail(failure), serverToken).ConfigureAwait(false);
+                    await RespondAndDrainAsync(stream, Fail(failure), unreadBody: -1, serverToken)
+                        .ConfigureAwait(false);
                     return;
                 }
 
+                // 已被读走的正是请求体的前缀, 剩下还没进入进程的部分才需要排空
+                long unreadBody = Math.Max(0, parsed!.ContentLength - leftover);
+
                 // Host 校验先于鉴权: 非环回 Host 一律拒绝, 不给恶意网页任何探测机会
-                if (!LocalApiHttp.IsLoopbackHost(parsed!.Header("Host"), _port))
+                if (!LocalApiHttp.IsLoopbackHost(parsed.Header("Host"), _port))
                 {
-                    await RespondAsync(stream, Fail(403,
+                    await RespondAndDrainAsync(stream, Fail(403,
                         $"Host 头必须是环回地址 {LocalApiHttp.LoopbackHostText(_port)}。",
-                        "host_not_allowed"), serverToken).ConfigureAwait(false);
+                        "host_not_allowed"), unreadBody, serverToken).ConfigureAwait(false);
                     return;
                 }
 
@@ -257,7 +274,8 @@ internal sealed class LocalApiServer : IDisposable
                         "缺少或错误的本机 API Token（Authorization: Bearer <token>）。",
                         "invalid_token");
                     unauthorized.Headers = [("WWW-Authenticate", "Bearer")];
-                    await RespondAsync(stream, unauthorized, serverToken).ConfigureAwait(false);
+                    await RespondAndDrainAsync(stream, unauthorized, unreadBody, serverToken)
+                        .ConfigureAwait(false);
                     return;
                 }
 
@@ -271,14 +289,14 @@ internal sealed class LocalApiServer : IDisposable
                         "本机 API 不支持 CORS 预检（不返回 Access-Control-Allow-*）。",
                         "method_not_allowed");
                     options.Headers = [("Allow", "GET, POST")];
-                    await RespondAsync(stream, options, serverToken).ConfigureAwait(false);
+                    await RespondAndDrainAsync(stream, options, unreadBody, serverToken).ConfigureAwait(false);
                     return;
                 }
 
                 if (route == LocalApiRoute.NotFound)
                 {
-                    await RespondAsync(stream, Fail(404, "未知的接口路径。", "not_found"),
-                        serverToken).ConfigureAwait(false);
+                    await RespondAndDrainAsync(stream, Fail(404, "未知的接口路径。", "not_found"),
+                        unreadBody, serverToken).ConfigureAwait(false);
                     return;
                 }
 
@@ -286,16 +304,17 @@ internal sealed class LocalApiServer : IDisposable
                 {
                     var methodNotAllowed = Fail(405, $"该接口只接受 {allow} 请求。", "method_not_allowed");
                     methodNotAllowed.Headers = [("Allow", allow)];
-                    await RespondAsync(stream, methodNotAllowed, serverToken).ConfigureAwait(false);
+                    await RespondAndDrainAsync(stream, methodNotAllowed, unreadBody, serverToken)
+                        .ConfigureAwait(false);
                     return;
                 }
 
                 if (route is LocalApiRoute.Translate or LocalApiRoute.ChatCompletions &&
                     !LocalApiHttp.IsJsonContentType(parsed.Header("Content-Type")))
                 {
-                    await RespondAsync(stream, Fail(415,
+                    await RespondAndDrainAsync(stream, Fail(415,
                         "请求体必须是 application/json。", "unsupported_media_type"),
-                        serverToken).ConfigureAwait(false);
+                        unreadBody, serverToken).ConfigureAwait(false);
                     return;
                 }
 
@@ -304,8 +323,8 @@ internal sealed class LocalApiServer : IDisposable
                 {
                     // 头与体可能在同一批字节里到达: head 读取时多读的部分必须交给体解析,
                     // 否则这部分字节已经离开 socket, 再从流里等就会永远等不到 (实测卡死)。
-                    int leftover = head.Value.TotalRead - head.Value.Length;
-                    var prefix = head.Value.Buffer.AsMemory(head.Value.Length, leftover);
+                    // leftover 就是上面已经算好的"多读字节"; 请求头上限 16KB, 转 int 安全。
+                    var prefix = head.Value.Buffer.AsMemory(head.Value.Length, (int)leftover);
                     byte[]? payload = await ReadBodyAsync(stream, (int)parsed.ContentLength, prefix, readCts.Token)
                         .ConfigureAwait(false);
                     if (payload is null)
@@ -410,9 +429,9 @@ internal sealed class LocalApiServer : IDisposable
     /// <summary>POST /v1/translate</summary>
     private async Task<LocalApiResponse> HandleTranslateAsync(string body, CancellationToken cancellationToken)
     {
-        var request = LocalApiJson.TryReadTranslate(body);
+        var request = LocalApiJson.TryReadTranslate(body, out string? jsonError);
         if (request is null)
-            return Fail(400, "请求体不是合法的 JSON。", "invalid_json");
+            return Fail(400, jsonError ?? "请求体不是合法的 JSON。", "invalid_json");
 
         if (string.IsNullOrWhiteSpace(request.Text))
             return Fail(400, "text 不能为空。", TranslationRouteError.EmptyText);
@@ -442,9 +461,9 @@ internal sealed class LocalApiServer : IDisposable
     /// <summary>POST /v1/chat/completions (OpenAI 兼容子集, 只支持非流式)</summary>
     private async Task<LocalApiResponse> HandleChatAsync(string body, CancellationToken cancellationToken)
     {
-        var request = LocalApiJson.TryReadChat(body);
+        var request = LocalApiJson.TryReadChat(body, out string? jsonError);
         if (request is null)
-            return Fail(400, "请求体不是合法的 JSON。", "invalid_json");
+            return Fail(400, jsonError ?? "请求体不是合法的 JSON。", "invalid_json");
 
         if (request.Stream)
         {
@@ -705,6 +724,71 @@ internal sealed class LocalApiServer : IDisposable
 
         await stream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// "写响应 + 半关闭发送方向 + 排空请求体" —— 所有在读体之前就返回的分支 (403/401/404/405/413/415)
+    /// 都必须走这里, 不能直接 <see cref="RespondAsync"/>。
+    ///
+    /// 为什么必须排空: 这些分支早于请求体读取, `using (client)` 关连接时接收队列里还有未读字节,
+    /// Windows 此时用 RST 代替 FIN —— 客户端会连刚刚写出的那段 JSON 都读不到。实测按同一读法
+    /// (4096 缓冲读到头部结束即关闭), 请求体 3KB 起客户端就一个字节也收不到; 更小的体之所以
+    /// "看起来正常", 只是因为头与体刚好在第一次读里一起被读走了, 纯属巧合。413 最严重: 客户端的
+    /// 体还在路上, 服务端已经 close, 于是文档承诺的 "请求体过大" 提示对真实客户端不可达。
+    ///
+    /// 顺序也有讲究: 先写响应, 再 <c>Shutdown(Send)</c> 告诉对端响应已结束, 最后把剩余请求体读掉;
+    /// 这样关闭时接收队列是空的, 走的是正常 FIN 而不是 RST。
+    /// </summary>
+    /// <param name="unreadBody">
+    /// 还留在 socket 里的请求体字节数 (已随请求头一起读走的前缀要扣掉); -1 = 未知, 尽力排空。
+    /// </param>
+    private static async Task RespondAndDrainAsync(
+        NetworkStream stream, LocalApiResponse response, long unreadBody, CancellationToken cancellationToken)
+    {
+        await RespondAsync(stream, response, cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            stream.Socket.Shutdown(SocketShutdown.Send);
+        }
+        catch
+        {
+            // 对端已断开 / 无法半关闭: 排空没有意义, 交给 using 关闭
+            return;
+        }
+
+        long remaining = unreadBody < 0 ? MaxDrainBytes : Math.Min(unreadBody, MaxDrainBytes);
+        if (remaining == 0)
+            return;
+
+        using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        drainCts.CancelAfter(TimeSpan.FromMilliseconds(DrainTimeoutMilliseconds));
+
+        byte[] buffer = new byte[4096];
+        try
+        {
+            while (remaining > 0)
+            {
+                int read = await stream
+                    .ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining)), drainCts.Token)
+                    .ConfigureAwait(false);
+                if (read <= 0)
+                    break;
+                remaining -= read;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 排空超时 / 服务正在停止: 响应已经写出, 直接关闭即可
+        }
+        catch (IOException)
+        {
+            // 对端提前 RST: 同上, 排空只是尽力而为
+        }
+        catch (ObjectDisposedException)
+        {
+            // 流已随连接释放
+        }
     }
 
     // ===== 工具 =====

@@ -46,31 +46,51 @@ internal static class LocalApiJson
     public static string Chat(LocalApiChatResponse value)
         => JsonSerializer.Serialize(value, LocalApiJsonContext.Default.LocalApiChatResponse);
 
-    /// <summary>解析翻译请求; 非法 JSON 返回 null (调用方给 400, 不把解析异常抛给客户端)</summary>
-    public static LocalApiTranslateRequest? TryReadTranslate(string body)
+    /// <summary>
+    /// 解析翻译请求; 失败返回 null, 并通过 <paramref name="error"/> 给出可直接展示的原因
+    /// (永不把解析异常/堆栈抛给客户端)。
+    /// </summary>
+    public static LocalApiTranslateRequest? TryReadTranslate(string body, out string? error)
     {
+        error = null;
         try
         {
             return JsonSerializer.Deserialize(body, LocalApiJsonContext.Default.LocalApiTranslateRequest);
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            error = DescribeJsonError(ex);
             return null;
         }
     }
 
-    /// <summary>解析 chat.completions 请求; 非法 JSON 返回 null</summary>
-    public static LocalApiChatRequest? TryReadChat(string body)
+    /// <summary>解析 chat.completions 请求; 失败返回 null 与可展示的原因</summary>
+    public static LocalApiChatRequest? TryReadChat(string body, out string? error)
     {
+        error = null;
         try
         {
             return JsonSerializer.Deserialize(body, LocalApiJsonContext.Default.LocalApiChatRequest);
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            error = DescribeJsonError(ex);
             return null;
         }
     }
+
+    /// <summary>
+    /// 把 <see cref="JsonException"/> 归成两句人话。
+    ///
+    /// 为什么要分两种: 语法错时 <see cref="JsonException.Path"/> 是 null 或 "$"; 只要给出了具体路径
+    /// (如 <c>$.messages[0].content</c>), 就说明 JSON 本身能解析, 是字段类型/取值不符合本接口约定。
+    /// 典型例子是 OpenAI 兼容客户端把 <c>content</c> 写成数组 —— 一律回"请求体不是合法的 JSON"
+    /// 会把人带去检查自己的 JSON 格式, 方向完全错了。
+    /// </summary>
+    private static string DescribeJsonError(JsonException exception)
+        => string.IsNullOrEmpty(exception.Path) || exception.Path == "$"
+            ? "请求体不是合法的 JSON。"
+            : $"请求体不是合法的 JSON，或字段 {exception.Path} 的类型不符合本接口约定。";
 }
 
 /// <summary>OpenAI 风格错误体的外层包装</summary>

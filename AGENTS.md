@@ -1,4 +1,4 @@
-# AGENTS.md — SnipasteOCR
+﻿# AGENTS.md — SnipasteOCR
 
 仿 Snipaste 的截图 OCR / 标注小工具。.NET 10 WinForms + **NativeAOT**,发布为单个原生 exe(约 188 MB),
 OCR 引擎与中文模型全部内嵌,**识别完全离线**;翻译是可选联网功能(默认关闭,只有点「翻译」才调用 DeepSeek API)。
@@ -65,7 +65,7 @@ src/                       产品代码 (唯一的出货工程, 也是唯一的 
   ClipboardImage.cs        剪贴板图片读取 + 异常分类 (Ok/NoImage/Busy/Failed; CLIPBRD_E_CANT_OPEN)
   AppLog.cs                最小崩溃日志 (last-error.log, 64KB 上限, 仅在未处理异常/启动失败时写)
   NativeMethods.cs         Win32 P/Invoke (消息/热键/窗口/菜单/托盘/输入模拟)
-tests/AnnotationTests/     离线自检, 744 项(装了离线模型时 746 项) (几何/标注拖拽约束/标注选中与手柄/选区整体平移/马克笔与序号/命中/历史/渲染/工具栏/尺寸徽标/放大镜取色/贴图布局/多屏定位/缩放平移/置信度展示/设置迁移/编辑框/OCR 后处理/表格中间模型/选词几何/双击选词/CTC 字符框/翻译客户端/译文面板布局/悬停译按钮布局/本机 API(解析/鉴权/路由/环回集成)/剪贴板异常分类)
+tests/AnnotationTests/     离线自检, 747 项(装了离线模型时 749 项) (几何/标注拖拽约束/标注选中与手柄/选区整体平移/马克笔与序号/命中/历史/渲染/工具栏/尺寸徽标/放大镜取色/贴图布局/多屏定位/缩放平移/置信度展示/设置迁移/编辑框/OCR 后处理/表格中间模型/选词几何/双击选词/CTC 字符框/翻译客户端/译文面板布局/悬停译按钮布局/本机 API(解析/鉴权/路由/环回集成)/剪贴板异常分类)
 tests/InteractiveTests/    交互自检, 240 项 (真实窗口 + 真实按键 + Ctrl 约束绘制 + 马克笔/序号 + 标注选中/拖动/层级/选区手柄/整体平移 + 贴图缩放/穿透 + 重复上次识别 + 拖拽实时尺寸 + 多屏定位 + 工具栏 tooltip + 提示文案 + 状态栏省略号 + 托盘菜单文案 + 结果窗口单击复制 + 悬停「译」翻译 + 图片下方译文面板 + 双击选词/三击选行 + 放大镜/取色 + DPI 基准 + CTC 选词 + 拖出收尾 + 缩放平移 + 置信度可视化 + 绘制缓存失效 + IME + 翻译窗口与居中 + Ctrl+回车直接识别 + 延时截图 + 贴图 DPI + 本机 API 设置与真实环回调用 + 资源释放, 需要桌面会话)
 tools/DriveTest/           端到端驱动实际 exe (真实鼠标键盘事件 + 抓屏取证 + 校验导出图)
 ```
@@ -117,7 +117,7 @@ dotnet publish src/SnipasteOcr.csproj -c Release -r win-x64 --self-contained -p:
 ```
 
 ```powershell
-# 离线自检 (装了离线模型时 746 项, 否则 744 项), 无需桌面会话 —— 改完必跑
+# 离线自检 (装了离线模型时 749 项, 否则 747 项), 无需桌面会话 —— 改完必跑
 dotnet run --project tests/AnnotationTests              # 期望输出「全部通过」, 退出码 0
 dotnet run --project tests/AnnotationTests -- sample    # 额外输出八种标注样例图
 # 交互自检 (240 项) —— 需要可用的桌面会话
@@ -503,7 +503,7 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
   剔除 `onnxruntime*`, 运行时由 `OnnxNativeLoader.EnsureLoaded()` 解压到
   `%LOCALAPPDATA%\SnipasteOCR\native` 并注册 `DllImportResolver`。
   **改包版本时两处版本号要一起改**, 且必须真跑一次 AOT 发布并运行产物验证。
-  这条链上有三个实测坑, 缺一个都会表现为"翻译必崩"且报错完全指错方向:
+  这条链上有四个实测坑, 缺一个都会表现为"翻译必崩"且报错完全指错方向:
   ① `$(NuGetPackageRoot)` **可能不带尾部反斜杠** (本机为 `D:\Nuget\.nuget\packages`),
      写成 `$(NuGetPackageRoot)microsoft.ml.onnxruntime\...` 会让 `Exists` 恒为 false,
      ONNX 资源**从未嵌入**; exe 照常启动, 直到点翻译才报
@@ -515,6 +515,9 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
      `[DllImport("onnxruntime")]` 写在 OnnxRuntime 的托管封装里, 注册到本程序集等于没注册。
   ③ AOT 单文件下资源缺失时**必须抛明确错误**, 不能回退默认解析 —— 否则只会得到上面那条
      入口点异常, 与"模型没装/路径不对"完全无关。
+  ④ `OnnxNativeLoader._loaded` 只能在解析器注册成功**之后**置位: 提前置位会让首次失败时的明确错误
+     只出现一次, 第二次调用静默返回、又退回 System32 的默认搜索 (即上面那条 `OrtGetApiBase` 错误);
+     解压失败 (杀软占用/目录只读) 也会让离线翻译在整个进程生命周期内失效且无法重试。
 - **翻译不占用单击**: 单击永远是"选中 + 复制"。悬停按钮画在检测框外侧, 因此指针移上去时
   `HitTest` 会返回 -1 —— 命中必须靠 `TranslateHoverButton.Compute` 的粘滞区 (`Hover`) 把行号留住,
   否则按钮会在指针碰到的瞬间消失。点击也在**松手**时触发 (`_hintPressLine`),
@@ -582,6 +585,11 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
   早期实现只取 `\r\n\r\n` 之前的部分、把多读的字节丢掉, 然后继续从 socket 读请求体 ——
   实测 POST 永久卡住 (15 秒超时)。必须把 `TotalRead - HeadLength` 作为体前缀交给
   `ReadBodyAsync`。改这一段时 `LocalApiCheck` 的 POST 用例是守门断言。
+- **提前拒绝也必须排空请求体**: 403/401/404/405/413/415 都在读体之前返回, 此时直接 close, 接收队列里
+  还有未读字节 —— Windows 会用 RST 代替 FIN, 客户端连刚写出的 JSON 都读不到 (实测 3KB 体即可复现;
+  更小的体只是碰巧与请求头在同一次读里被读走)。统一走 `RespondAndDrainAsync` (写响应 →
+  `Shutdown(Send)` → 排空 ≤1MB / 300ms), **不要换回 `RespondAsync`**。自检必须用裸 TCP 并在发完后
+  停 150ms 再读: `HttpClient` 读得快, 有时会赢下"响应先到、RST 后到"的竞态, 断言就失去守门意义。
 - **JSON 全部源生成**: 新 DTO 必须登记到 `LocalApiJsonContext`; 响应里 OpenAI 的 snake_case 字段
   (`finish_reason`/`prompt_tokens`/`owned_by`) 用 `[JsonPropertyName]`, 不能靠 camelCase 策略猜。
 - **离线/云端判断只有 `TranslationRouter` 一份**: UI 与 API 都调用它, 不得在服务端另写
