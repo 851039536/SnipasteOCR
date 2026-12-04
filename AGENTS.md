@@ -681,6 +681,18 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
 
 ---
 
+## 文档归档
+
+- 评审/计划类文档的归宿是 `docs/archive/`（`ui-review.md`、`ocr-review.md`、`translate-review.md`、
+  `ui-layout-review-20261125.md`、`translate-model-and-local-api-plan-20261203.md` 都在那里）。
+- **任务完成时必须主动提示归档**: 代码已落地且自检通过、或计划项已交付/明确移交时,
+  主动问用户"是否归档", 不要等用户想起来; 仍在进行中的计划不要提前归档。
+- 归档用 `git mv` 保留历史, 文档与同名图片目录一起移; 移完要改文档内的相对图片路径,
+  以及代码注释/README/AGENTS 里指向旧路径的引用。
+- 归档不等于"删掉未做项": 文末补一节写归档日期、验收依据, 并把未做项的去向留在文内。
+
+---
+
 ## 已知限制
 
 - 仅 x64 Windows,发布产物与编译机架构绑定;中文识别为主,西文可用但非最优。
