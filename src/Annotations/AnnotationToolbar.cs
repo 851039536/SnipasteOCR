@@ -17,7 +17,7 @@ public sealed class AnnotationToolbar : Control
     // 历史: 一度加到 38px 按钮 / 58px 高 + 按钮下方中文名称, 整条达 730px 且需两行。
     // 现在的 32px 按钮 / 4px 间距 / 8px 分组间距是 4px 基线网格上的值,
     // 总宽仍为 632px —— 宽度不是靠压缩换来的, 而是把颜色与线宽收进了「样式」弹层
-    // (省 74px), 再把省下的空间还给了按钮和间距。详见 docs/ui-layout-review-20261125.md。
+    // (省 74px), 再把省下的空间还给了按钮和间距。详见 docs/archive/ui-layout-review-20261125.md。
     private const int ButtonSize = 32;
     private const int IconPad = 8;
     private const int Gap = 4;

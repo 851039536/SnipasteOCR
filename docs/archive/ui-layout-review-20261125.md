@@ -100,7 +100,7 @@
 
 ### P0-1 三个图标的隐喻与功能对不上
 
-4 倍放大后逐个看（`docs/ui-layout-review-20261125/icons-4x.png`）：
+4 倍放大后逐个看（`docs/archive/ui-layout-review-20261125/icons-4x.png`）：
 
 | 工具 | 画法 | 第一眼读成 | 问题 |
 | --- | --- | --- | --- |
