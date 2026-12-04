@@ -1,6 +1,6 @@
-﻿# AGENTS.md — SnipasteOCR
+# AGENTS.md — SnipasteOCR
 
-仿 Snipaste 的截图 OCR / 标注小工具。.NET 10 WinForms + **NativeAOT**,发布为单个原生 exe(约 163 MB),
+仿 Snipaste 的截图 OCR / 标注小工具。.NET 10 WinForms + **NativeAOT**,发布为单个原生 exe(约 168 MB),
 OCR 引擎与中文模型全部内嵌,**识别完全离线**;翻译是可选联网功能(默认关闭,只有点「翻译」才调用 DeepSeek API)。
 
 用户文档见 [README.md](README.md)(功能、热键、模型档位、准确率实测数据)。本文件只写给改代码的 Agent。
@@ -52,6 +52,11 @@ src/                       产品代码 (唯一的出货工程, 也是唯一的 
   OfflineTranslationPack.cs 离线翻译包清单 (7 文件 × 2 方向, SHA256 固定) / ModelScope 下载 / 安装状态
   MarianTranslator.cs      OPUS-MT ONNX 推理 (spm↔vocab 桥、贪心解码、分句纯函数)
   LocalTranslation.cs      离线翻译入口 (方向判定/引擎缓存/启用后禁止回退云端)
+  TranslationRouter.cs     UI/本机 API 共用的翻译路由 (离线/云端/隐私门唯一来源)
+  LocalApiServer.cs        本机 API 服务 (TcpListener/鉴权/路由/限长/并发/生命周期)
+  LocalApiHttp.cs          HTTP/1.1 子集解析 + Host/Token 校验 + 响应构造 (纯函数)
+  LocalApiJson.cs          本机 API 的 DTO + 源生成 JSON 上下文
+  LocalApiSettingsForm.cs  本机 API 设置对话框 (启用/端口/Token/云端授权/真实状态)
   OnnxNativeLoader.cs      单文件发布下解压并加载 onnxruntime.dll (嵌入资源 + DllImportResolver)
   TranslateBarLayout.cs    图片下方译文面板布局 (绘制/命中/状态栏避让的唯一来源; 纯函数)
   TranslateHoverButton.cs  悬停「译」按钮布局 (贴块/让开工具栏与译文面板/粘滞区的唯一来源; 纯函数)
@@ -60,8 +65,8 @@ src/                       产品代码 (唯一的出货工程, 也是唯一的 
   ClipboardImage.cs        剪贴板图片读取 + 异常分类 (Ok/NoImage/Busy/Failed; CLIPBRD_E_CANT_OPEN)
   AppLog.cs                最小崩溃日志 (last-error.log, 64KB 上限, 仅在未处理异常/启动失败时写)
   NativeMethods.cs         Win32 P/Invoke (消息/热键/窗口/菜单/托盘/输入模拟)
-tests/AnnotationTests/     离线自检, 625 项(装了离线模型时 627 项) (几何/标注拖拽约束/标注选中与手柄/选区整体平移/马克笔与序号/命中/历史/渲染/工具栏/尺寸徽标/放大镜取色/贴图布局/多屏定位/缩放平移/置信度展示/设置迁移/编辑框/OCR 后处理/表格中间模型/选词几何/双击选词/CTC 字符框/翻译客户端/译文面板布局/悬停译按钮布局/剪贴板异常分类)
-tests/InteractiveTests/    交互自检, 226 项 (真实窗口 + 真实按键 + Ctrl 约束绘制 + 马克笔/序号 + 标注选中/拖动/层级/选区手柄/整体平移 + 贴图缩放/穿透 + 重复上次识别 + 拖拽实时尺寸 + 多屏定位 + 工具栏 tooltip + 提示文案 + 状态栏省略号 + 托盘菜单文案 + 结果窗口单击复制 + 悬停「译」翻译 + 图片下方译文面板 + 双击选词/三击选行 + 放大镜/取色 + DPI 基准 + CTC 选词 + 拖出收尾 + 缩放平移 + 置信度可视化 + 绘制缓存失效 + IME + 翻译窗口与居中 + Ctrl+回车直接识别 + 延时截图 + 贴图 DPI + 资源释放, 需要桌面会话)
+tests/AnnotationTests/     离线自检, 744 项(装了离线模型时 746 项) (几何/标注拖拽约束/标注选中与手柄/选区整体平移/马克笔与序号/命中/历史/渲染/工具栏/尺寸徽标/放大镜取色/贴图布局/多屏定位/缩放平移/置信度展示/设置迁移/编辑框/OCR 后处理/表格中间模型/选词几何/双击选词/CTC 字符框/翻译客户端/译文面板布局/悬停译按钮布局/本机 API(解析/鉴权/路由/环回集成)/剪贴板异常分类)
+tests/InteractiveTests/    交互自检, 240 项 (真实窗口 + 真实按键 + Ctrl 约束绘制 + 马克笔/序号 + 标注选中/拖动/层级/选区手柄/整体平移 + 贴图缩放/穿透 + 重复上次识别 + 拖拽实时尺寸 + 多屏定位 + 工具栏 tooltip + 提示文案 + 状态栏省略号 + 托盘菜单文案 + 结果窗口单击复制 + 悬停「译」翻译 + 图片下方译文面板 + 双击选词/三击选行 + 放大镜/取色 + DPI 基准 + CTC 选词 + 拖出收尾 + 缩放平移 + 置信度可视化 + 绘制缓存失效 + IME + 翻译窗口与居中 + Ctrl+回车直接识别 + 延时截图 + 贴图 DPI + 本机 API 设置与真实环回调用 + 资源释放, 需要桌面会话)
 tools/DriveTest/           端到端驱动实际 exe (真实鼠标键盘事件 + 抓屏取证 + 校验导出图)
 ```
 
@@ -112,10 +117,10 @@ dotnet publish src/SnipasteOcr.csproj -c Release -r win-x64 --self-contained -p:
 ```
 
 ```powershell
-# 离线自检 (装了离线模型时 627 项, 否则 625 项), 无需桌面会话 —— 改完必跑
+# 离线自检 (装了离线模型时 746 项, 否则 744 项), 无需桌面会话 —— 改完必跑
 dotnet run --project tests/AnnotationTests              # 期望输出「全部通过」, 退出码 0
 dotnet run --project tests/AnnotationTests -- sample    # 额外输出八种标注样例图
-# 交互自检 (226 项) —— 需要可用的桌面会话
+# 交互自检 (240 项) —— 需要可用的桌面会话
 dotnet run --project tests/InteractiveTests
 # 端到端驱动实际 exe (可选)
 dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
@@ -466,6 +471,17 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
 - **本机模型不要求 API Key**: `IsReady` / `EnsureTranslationReady` 在有自定义接口地址时放行空 Key,
   真需要鉴权时服务端会返回 401 并提示填写。错误文案保持厂商无关 ("翻译服务余额不足" 而非
   "DeepSeek 余额不足"), 否则本机模型下的提示会误导用户。
+- **下载路径与本地布局必须分开**: 上游 ModelScope 从 2025-07 起把三个 ONNX 权重放在
+  `onnx/` 子目录 (`onnx/encoder_model_quantized.onnx` 等), 而 `MarianTranslator` 是按
+  `目录 + 扁平文件名` 加载的。`OfflinePackFile.RemotePath` 只决定下载 URL, 本地仍写
+  `en-zh/encoder_model_quantized.onnx`。把两者混成一个字段的后果是 **下载 404** 或推理找不到文件。
+  改清单后必须对每个文件真发一次请求 (或 HEAD) 确认路径与字节数, 不能只看本地已装过。
+- **下载失败要给可操作提示**: 不要用 `EnsureSuccessStatusCode` —— 它只会把
+  "404 (Not Found)" 原样弹给用户。按状态码区分 404 (上游路径变了) 与其它 HTTP 错误,
+  文案里带上下载路径与"更新程序/检查网络"。
+- **空 User-Agent 会被 CDN 拒绝**: ModelScope 文件接口 302 到 CDN 后, 空 UA 直接返回 403
+  (实测 `curl -A ""` → 403, 任意 UA → 206)。`HttpClient` 默认不发 UA, 下载客户端必须显式设置,
+  否则用户看到的是"下载失败（HTTP 403）", 与路径错误的 404 混在一起很难排查。
 - **离线翻译包只按需下载, 权重永不进 exe**: `OfflineTranslationPack` 里 14 个文件
   (2 方向 × 7) 的 SHA256 与字节数全部写死; 下载先写 `.part`, 校验通过才原子改名。
   **不要**为了"开箱即用"把权重放进仓库/嵌入资源 —— 每方向 172 MB, 会让 exe 涨到 500 MB。
@@ -536,6 +552,44 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
 - **交互自检必须用 `TranslateForTest` 注入假回调**: 结果窗口的悬停「译」/`T` 键用例只能断言
   "译文面板出现/图片不被遮挡/剪贴板未变/不重复计费", 不得向真实 API 发请求。测试通过反射取
   `TranslatePlacement` 拿到按钮矩形, 并把鼠标先移到块上 —— 按钮在块外侧, 没有 hover 行就点不到。
+
+### 本机 API (`LocalApiServer` / `LocalApiHttp` / `LocalApiJson`)
+
+- **默认关闭 + 单独知情同意**: 只有 `LocalApiEnabled && LocalApiConsentGiven` 才启动监听。
+  "允许联网翻译" (`TranslateConsentGiven`) 不等于"允许本机任意程序调用" —— 两条同意必须分开,
+  否则是绕过用户的隐私事故。启用文案要写明"本机其它程序可以发送任意文本"。
+- **只绑 `IPAddress.Loopback`, 不提供监听所有网卡选项**: 用 `TcpListener` 自己解析 HTTP/1.1
+  子集; **不要**改用 `HttpListener` (HTTP.sys + URL ACL, 官方已不推荐) 或 Kestrel
+  (把 ASP.NET 框架拖进单文件)。`OPTIONS`/CORS 默认不实现。
+- **所有端点 (含 `/health`) 都要求 Bearer Token**: 少一个例外就多一条无需鉴权的探测面。
+  Token 32 字节随机 (`GenerateToken`), DPAPI 加密存 `LocalApiTokenProtected`, 常量时间比较。
+- **校验顺序固定**: 解析失败 → 400/413; 非环回 `Host` → 403 (防 DNS rebinding); Token 错 → 401;
+  未知路径 → 404; 方法不对 → 405 + `Allow`; 非 JSON → 415。顺序不能倒: 先鉴权再报 404
+  会泄漏路径存在性。
+- **头体读取必须保留"多读的字节"**: `ReadHeadAsync` 一次 `ReadAsync` 可能把头与体一起读进来。
+  早期实现只取 `\r\n\r\n` 之前的部分、把多读的字节丢掉, 然后继续从 socket 读请求体 ——
+  实测 POST 永久卡住 (15 秒超时)。必须把 `TotalRead - HeadLength` 作为体前缀交给
+  `ReadBodyAsync`。改这一段时 `LocalApiCheck` 的 POST 用例是守门断言。
+- **JSON 全部源生成**: 新 DTO 必须登记到 `LocalApiJsonContext`; 响应里 OpenAI 的 snake_case 字段
+  (`finish_reason`/`prompt_tokens`/`owned_by`) 用 `[JsonPropertyName]`, 不能靠 camelCase 策略猜。
+- **离线/云端判断只有 `TranslationRouter` 一份**: UI 与 API 都调用它, 不得在服务端另写
+  "先试离线再换云端"的分支。离线模式包缺失/方向不支持 → 409 `offline_pack_missing` /
+  400 `target_not_supported`, **绝不回退云端**; 官方端点需 `LocalApiAllowCloud` (403) +
+  `TranslateConsentGiven` (503) + Key (503); 自定义端点视为用户显式配置, 不受此开关限制。
+- **所有错误都是 JSON, 不弹窗**: API 路径不得调用 `MessageBox`/设置对话框;
+  异常详情只写 `AppLog`, 返回中文提示 + 稳定 `code`。`/v1/chat/completions` 只支持
+  `stream=false`, `stream=true` 明确 400。
+- **生命周期与"不骗人"**: 端口/Token/启用状态变化都 `Stop` 后重建; 新端口启动失败回滚旧端口,
+  回滚也失败就把 `LocalApiEnabled` 落盘为 false 并提示。启动失败不能只留一个勾着的复选框。
+- **限长与并发**: 头 16 KB / 体 256 KB / 读 15 秒 / 翻译 60 秒 / 并发 1 / 队列 4 (超出 429)。
+  改这些常量要同步 `LocalApiHttp` 的字面量与 README。
+- **请求/译文/Token 不写日志**: `AppLog` 仍只记异常; 不要把方法/路径/体加进正常路径日志。
+- **`/health` 必须只读**: 不能为了"报告离线包状态"调用会创建目录/写探针的路径。
+  `OfflineTranslationPack.IsInstalled` 已改成直接检查 PortableRoot 与 AppDataRoot 两个位置,
+  不再经过 `WriteRoot`; 高频端点引入磁盘写入会变成难以察觉的副作用。
+- **测试必须覆盖字节边界**: `LocalApiCheck` 用真实 `TcpListener` + 裸 TCP 断言 Host/chunked/超大
+  `Content-Length`/401 顺序; 只测纯函数会漏掉"头体同包"这类 bug。交互自检只构造设置窗口
+  (不点保存), 不得改写用户真实配置。
 
 ### 开机自启 (`StartupRegistration`)
 

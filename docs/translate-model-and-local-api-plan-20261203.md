@@ -1,6 +1,10 @@
 # 翻译模型替代评估与本机 API 扩展计划
 
-日期: 2026-12-03 · 基线: `c450d0d` · 状态: **计划，未改代码**
+日期: 2026-12-03 · 基线: `c450d0d` · 状态: **Phase 1+2 已实施（2026-12-04）；Phase 0 评测尚未执行**
+
+> 实施说明见文末「九、实施记录（2026-12-04）」。Phase 0 需要 Ollama / 离线包与 200–300 条
+> 人工语料，当前机器两者都不具备，故只落地了与本机 API 相关的 Phase 1+2；模型替换与
+> 按方向下载仍未开始。
 
 **范围**: ① 审查当前离线翻译模型（OPUS-MT 中↔英 int8）是否有“体积不大、质量更好”的替代；
 ② 设计一个只对本机应用开放的翻译 API（可选扩展到 OCR），让其它程序复用本程序的翻译能力。
@@ -636,7 +640,7 @@ print(resp.choices[0].message.content)
 
 ## 五、分阶段实施计划
 
-> 本节只是计划；当前交付不包含任何代码改动。
+> Phase 1+2 已于 2026-12-04 落地，见文末「九、实施记录」；Phase 0/3 仍为计划。
 
 ### Phase 0：评测与决策（不改产品代码）
 
@@ -762,3 +766,72 @@ print(resp.choices[0].message.content)
 
 > 质量与体积声明以模型卡/论文/社区量化页为准，本项目尚未在自有语料上实测；
 > 任何“更好”的结论都必须经过 Phase 0 的统一评测复现。
+
+---
+
+## 九、实施记录（2026-12-04）
+
+**已交付（Phase 1+2）**
+
+| 文件 | 状态 | 说明 |
+| --- | --- | --- |
+| `src/LocalApiServer.cs` | 新增 | `TcpListener`（只绑 `IPAddress.Loopback`）、Bearer 鉴权、路由、限长、并发 1/队列 4、停止/重启 |
+| `src/LocalApiHttp.cs` | 新增 | HTTP/1.1 子集解析、`Host` 环回校验、常量时间 Token 比较、响应构造（纯函数，可离线断言） |
+| `src/LocalApiJson.cs` | 新增 | DTO + `LocalApiJsonContext` 源生成；OpenAI 的 snake_case 字段单独标注 |
+| `src/TranslationRouter.cs` | 新增 | 从 `OcrResultForm.BuildTranslator` 抽出的唯一路由：离线/云端/隐私门 |
+| `src/LocalApiSettingsForm.cs` | 新增 | 启用、知情同意、端口、Token 复制/重新生成、云端授权、真实运行状态、示例 |
+| `src/AppSettings.cs` | 修改 | 6 个字段 + `Normalize`（端口越界回默认、Token null → 空串） |
+| `src/Program.cs` | 修改 | 启动/停止 API、托盘入口、端口失败回滚、启动失败落盘为关闭 |
+| `src/TrayController.cs` | 修改 | 「本机 API…」菜单项（命令 ID **0x1012**）与事件 |
+| `src/OcrResultForm.cs` | 修改 | 改用 `TranslationRouter`，删除私有 `BuildTranslator` |
+| `tests/AnnotationTests/LocalApiCheck.cs` | 新增 | 115 项：解析、Host/Token、JSON 契约、设置、路由、真实环回集成 |
+| `tests/InteractiveTests/LocalApiInteractionChecks.cs` | 新增 | 14 项：设置窗口真实状态 + 真实环回调用 + 端口释放 |
+
+**端点**：`GET /health`、`GET /v1/models`、`POST /v1/translate`、`POST /v1/chat/completions`（`stream=false`）。
+所有端点（含 `/health`）都要求 `Authorization: Bearer <token>`。
+
+**与本文原设计的差异（实施时修正）**
+
+1. 托盘命令 ID 从 **`0x1012`** 起，而不是 `0x1010` —— `0x1010`/`0x1011` 已被贴图子菜单占用。
+2. **自建接口地址不受 `LocalApiAllowCloud` 约束**：它是用户显式配置的端点（通常是本机 Ollama），
+   按 4.4 第 3 条执行；官方端点仍默认 403。
+3. `/health` 也要求 Token（原设计只写“Token 强制”，未明确例外）；少一个例外就少一条探测面。
+4. `target` 只接受 `auto` / `en` / `zh`（含英文、中文别名），云端也不放宽 ——
+   避免“同一个参数在离线 400、云端 200”的接口漂移。
+5. `LocalApiPort = 0` 仅在自检中表示“系统分配”；`Normalize` 会把落盘的 0 改回 17861。
+
+**踩坑记录**
+
+- **头体同包**：`ReadHeadAsync` 一次 `ReadAsync` 可能把头与请求体一起读进缓冲。
+  早期实现只取 `\r\n\r\n` 前的字节、丢掉多读部分，再继续从 socket 读体 —— 实测 POST 永久卡住
+  （客户端 15 秒超时）。现在返回 `TotalRead`，把多出的字节作为体前缀交给 `ReadBodyAsync`；
+  `LocalApiCheck` 的 POST 用例是守门断言。
+- **`finish_reason` 漏标注**：`JsonSourceGenerationOptions(CamelCase)` 只生成 `finishReason`，
+  OpenAI 客户端不认；`prompt_tokens`/`total_tokens`/`owned_by` 同样必须显式 `[JsonPropertyName]`。
+
+**验证**
+
+- 离线自检：**744 项全绿**（无离线模型）；安装两方向离线包后为 746 项，翻译分支会走真实推理。
+- 交互自检：**240 项中 238 通过**；失败的两项是 `Shift+单击` 用例，**在未改动的基线上同样失败**
+  （已用 `git stash` 对照），属于本机桌面 Shift 键状态的环境问题，与本改动无关。
+- **AOT publish 成功**：发布目录仍只有 `SnipasteOcr.exe` 与 `.pdb`（运行期才会按需创建 `models\translate`）；exe 从 171,419,648 字节增至 **176,318,464 字节**（+4.9 MB，含 HTTP/JSON/DTO 与下载路径修复）。
+
+**附加修复（2026-12-04，用户反馈“下载模型 404”）**
+
+1. **权重路径**：ModelScope 从 2025-07 起把三个 ONNX 权重放到 `onnx/` 子目录，旧清单用扁平路径
+   → 必现 404。新增 `OfflinePackFile.RemotePath`（只影响下载 URL），本地仍按扁平名安装；
+   14 个文件的字节数与其中两个权重的 SHA256 已用线上文件复核一致。
+2. **空 User-Agent**：文件接口 302 到 CDN 后，空 UA 返回 403（`HttpClient` 默认不发 UA）。
+   下载客户端显式带 `SnipasteOCR/1.0`。
+3. **错误文案**：不再用 `EnsureSuccessStatusCode`；404 与其它 HTTP 错误都带上下载路径与
+   “更新程序/检查网络”的可操作提示。
+4. **验证**：用产品代码 `DownloadAsync` 完整下载两个方向（330 MiB）到
+   `%LOCALAPPDATA%\SnipasteOCR\models\translate`，哈希校验通过；随后离线自检 746 项全绿
+   （含真实 Marian 推理）。
+
+**未做（按计划留待后续）**
+
+- Phase 0 评测（需要 Ollama / LMT-60-0.6B、Hy-MT2 与 200–300 条人工语料）；
+- 按方向下载离线包（首次 345 → 173 MB）、zh→en 的 CC-BY-4.0 署名；
+- beam search / 分句优化 / 术语表；
+- `/v1/ocr`（Phase 3）。

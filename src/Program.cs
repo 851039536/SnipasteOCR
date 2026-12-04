@@ -61,6 +61,10 @@ internal static class Program
 
             using var tray = new TrayController();
             // 托盘图标 + 不可见宿主窗口; 全局热键也注册在该窗口上
+
+            // 本机 API: 与托盘同生命周期。声明在 tray 之后, 退出时先停 API 再销毁托盘。
+            using var localApi = new LocalApiServer();
+            tray.LocalApiSettingsRequested += () => ShowLocalApiSettings(localApi, tray);
             tray.SnipOcrRequested += () => SnipCoordinator.Start(SnipMode.Ocr);
             tray.SnipImageRequested += () => SnipCoordinator.Start(SnipMode.Image);
             // 模型档位切换: 只登记请求, 真正的加载发生在下一次识别时 (后台线程)
@@ -207,6 +211,19 @@ internal static class Program
                     "SnipasteOCR - 热键冲突", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
 
+            // 本机 API: 默认关闭。只在"启用 + 单独知情同意"都成立时启动;
+            // 启动失败 (端口被占/Token 损坏) 必须把设置改回 false —— 复选框不能骗人。
+            // 配置被外部改成"启用但未同意"时同样先收回, 不留下一个永远不会启动的勾选。
+            if (SettingsStore.Current.LocalApiEnabled && !SettingsStore.Current.LocalApiConsentGiven)
+                SettingsStore.Update(s => s.LocalApiEnabled = false);
+
+            if (SettingsStore.Current.LocalApiEnabled && SettingsStore.Current.LocalApiConsentGiven &&
+                !StartLocalApi(localApi, out string? apiStartError))
+            {
+                SettingsStore.Update(s => s.LocalApiEnabled = false);
+                tray.ShowBalloon("SnipasteOCR - 本机 API 未启动", apiStartError ?? "启动失败，已关闭。");
+            }
+
             // 托盘菜单里更换热键
             tray.HotKeyChangeRequested += () =>
             {
@@ -306,6 +323,72 @@ internal static class Program
 
             // 退出前释放 OCR 引擎 (SIMD 内存缓冲)
             OcrService.Instance.Dispose();
+        }
+
+        // 打开本机 API 设置并应用结果。
+        // 端口/Token 变化都要重启服务; 新端口启动失败时回滚旧端口,
+        // 避免"改一个被占用的端口, 整个 API 就没了"。
+        static void ShowLocalApiSettings(LocalApiServer server, TrayController ownerTray)
+        {
+            // 旧端口只在"改端口失败"时用于回滚; 未运行时用设置里的值 (同样是用户当前的配置)
+            int previousPort = server.IsRunning ? server.Port : SettingsStore.Current.LocalApiPort;
+
+            using var dialog = new LocalApiSettingsForm(server.IsRunning, server.Port, server.LastError);
+            if (dialog.ShowDialog() != DialogResult.OK)
+                return;
+
+            if (!SettingsStore.Current.LocalApiEnabled)
+            {
+                server.Stop();
+                ownerTray.ShowBalloon("SnipasteOCR", "本机 API 已停止。");
+                return;
+            }
+
+            if (StartLocalApi(server, out string? error))
+            {
+                ownerTray.ShowBalloon("SnipasteOCR", "本机 API 已启动 " + LocalApiHttp.LoopbackHostText(server.Port));
+                return;
+            }
+
+            int newPort = SettingsStore.Current.LocalApiPort;
+            if (newPort != previousPort && previousPort is >= 1024 and <= 65535)
+            {
+                SettingsStore.Update(s => s.LocalApiPort = previousPort);
+                if (StartLocalApi(server, out _))
+                {
+                    MessageBox.Show(
+                        "新端口启动失败：\n" + error + "\n\n已恢复原端口 " + previousPort + " 继续运行。",
+                        "SnipasteOCR - 本机 API", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
+
+            // 启动不了就如实关闭, 不留下一个"勾选着但没在跑"的设置
+            SettingsStore.Update(s => s.LocalApiEnabled = false);
+            MessageBox.Show(
+                "本机 API 启动失败：\n" + error + "\n\n已在设置里关闭本机 API。",
+                "SnipasteOCR - 本机 API", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        // 按当前设置启动本机 API; 缺 Token 时生成并落盘
+        static bool StartLocalApi(LocalApiServer server, out string? error)
+        {
+            var current = SettingsStore.Current;
+            if (!current.LocalApiEnabled || !current.LocalApiConsentGiven)
+            {
+                error = "未启用本机 API 或未同意本机调用。";
+                return false;
+            }
+
+            // Token 缺失/换机器无法解密时自动生成: 宁可让旧脚本收到 401, 也不开一个无鉴权端口
+            if (LocalApiServer.EnsureToken(current).Length == 0)
+            {
+                error = "无法生成或加密 Token（系统加密接口不可用）。";
+                return false;
+            }
+
+            SettingsStore.Save();
+            return server.Start(current, out error);
         }
     }
 

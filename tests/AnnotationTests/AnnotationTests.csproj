@@ -81,6 +81,12 @@
     <Compile Include="..\..\src\MarianTranslator.cs" Link="Engine\MarianTranslator.cs" />
     <Compile Include="..\..\src\LocalTranslation.cs" Link="Engine\LocalTranslation.cs" />
     <Compile Include="..\..\src\OnnxNativeLoader.cs" Link="Engine\OnnxNativeLoader.cs" />
+    <!-- 翻译路由: 结果窗口与本机 API 共用的"离线/云端/隐私门"唯一决策点 -->
+    <Compile Include="..\..\src\TranslationRouter.cs" Link="Engine\TranslationRouter.cs" />
+    <!-- 本机 API: HTTP/1.1 解析、JSON 契约、TcpListener 服务端 (环回集成用例不需要桌面会话) -->
+    <Compile Include="..\..\src\LocalApiHttp.cs" Link="Engine\LocalApiHttp.cs" />
+    <Compile Include="..\..\src\LocalApiJson.cs" Link="Engine\LocalApiJson.cs" />
+    <Compile Include="..\..\src\LocalApiServer.cs" Link="Engine\LocalApiServer.cs" />
     <Compile Include="..\..\src\AppLog.cs" Link="Engine\AppLog.cs" />
   </ItemGroup>
 

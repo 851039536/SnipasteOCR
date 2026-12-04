@@ -119,6 +119,37 @@ public sealed class AppSettings
     /// 新增字段给了默认值, 旧的 settings.json 反序列化后仍然可用。
     /// </summary>
     public bool PreventSleep { get; set; }
+
+    // ===== 本机 API (只监听 127.0.0.1) =====
+    //
+    // 这是一条**新的数据出口**: 本机任意程序都能把文本交给本程序翻译。
+    // 因此默认关闭, 且启用需要单独的知情同意 (LocalApiConsentGiven), 与"允许联网翻译"
+    // 不是同一件事 —— 用户同意翻译窗口发请求, 不等于同意后台脚本随意调用。
+
+    /// <summary>是否启用本机 API。默认 false: 不开端口, 不产生任何监听。</summary>
+    public bool LocalApiEnabled { get; set; }
+
+    /// <summary>监听端口 (仅 127.0.0.1; 1024–65535)。0 只在自检里表示"由系统分配"。</summary>
+    public int LocalApiPort { get; set; } = DefaultLocalApiPort;
+
+    /// <summary>
+    /// 本机 API Token 的 DPAPI 密文 (Base64)。
+    /// 与翻译 Key 同样不能明文落盘: settings.json 在同机其它进程可读的目录里。
+    /// </summary>
+    public string LocalApiTokenProtected { get; set; } = "";
+
+    /// <summary>是否已单独同意"本机其它程序可调用本 API" (默认 false)</summary>
+    public bool LocalApiConsentGiven { get; set; }
+
+    /// <summary>
+    /// 是否允许本机 API 使用云端翻译 (默认 false)。
+    /// 只对官方端点有意义: 自定义接口地址是用户显式配置的本机服务, 不受此开关约束。
+    /// 离线模式下该开关完全不参与判断 —— 离线绝不回退云端。
+    /// </summary>
+    public bool LocalApiAllowCloud { get; set; }
+
+    /// <summary>默认监听端口 (文档与界面文案共用)</summary>
+    public const int DefaultLocalApiPort = 17861;
 }
 
 /// <summary>
@@ -231,6 +262,15 @@ public static class SettingsStore
             s.TranslateModel = AppSettings.DefaultTranslateModel;
         if (string.IsNullOrWhiteSpace(s.TranslateTargetLanguage))
             s.TranslateTargetLanguage = AppSettings.AutoTranslateTarget;
+
+        // 端口越界 (或旧配置写成 0) 一律回默认值: 0 会让 TcpListener 随机选端口,
+        // 而用户落盘的 0 大概率是配置损坏, 不是"随便给我一个"。
+        // 只在越界时改写, 显式保存过的合法端口原样保留。
+        if (s.LocalApiPort is < 1024 or > 65535)
+            s.LocalApiPort = AppSettings.DefaultLocalApiPort;
+
+        // 显式 null 会让 Start 里的 DPAPI 调用抛 NullReferenceException
+        s.LocalApiTokenProtected ??= "";
 
         return s;
     }

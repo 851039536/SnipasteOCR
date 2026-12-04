@@ -365,6 +365,21 @@ internal static class TranslateCheck
                     .StartsWith("https://www.modelscope.cn/api/v1/models/Xenova/opus-mt-en-zh/repo",
                         StringComparison.Ordinal),
                 "下载地址指向 ModelScope 固定仓库");
+
+            // 上游把三个 ONNX 权重移到了 onnx/ 子目录 (2025-07)。远端路径与本地布局必须分开:
+            // 混成一个字段的后果是"下载 404"或"推理找不到文件"。
+            var enFiles = OfflineTranslationPack.Files(OfflineDirection.EnZh);
+            Check(enFiles.First(f => f.RelativePath == "encoder_model_quantized.onnx").DownloadPath ==
+                  "onnx/encoder_model_quantized.onnx",
+                "ONNX 权重从 onnx/ 子目录下载");
+            Check(OfflineTranslationPack.FileUrl(OfflineDirection.EnZh, "encoder_model_quantized.onnx")
+                    .Contains("FilePath=onnx/encoder_model_quantized.onnx", StringComparison.Ordinal),
+                "下载地址使用远端路径 (onnx/...)");
+            Check(enFiles.All(f => !f.RelativePath.Contains('/') && !f.RelativePath.Contains('\\')),
+                "本地文件名保持扁平 (MarianTranslator 按目录 + 文件名加载)");
+            Check(OfflineTranslationPack.FileUrl(OfflineDirection.EnZh, "config.json")
+                    .Contains("FilePath=config.json", StringComparison.Ordinal),
+                "小文件仍从仓库根下载");
             Check(OfflineTranslationPack.DirectoryOf(OfflineDirection.ZhEn)
                     .EndsWith(Path.Combine("models", "translate", "zh-en"), StringComparison.Ordinal),
                 "模型装在本机 models/translate 下");

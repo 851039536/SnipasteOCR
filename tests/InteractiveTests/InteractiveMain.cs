@@ -10,13 +10,16 @@ internal static class InteractiveMain
         try
         {
             var (passed, failures) = SnipasteOcr.Tests.InteractiveCheck.Run();
+            var (apiPassed, apiFailures) = SnipasteOcr.Tests.LocalApiInteractionChecks.Run();
 
             foreach (var f in failures)
                 Console.WriteLine("FAIL  " + f);
+            foreach (var f in apiFailures)
+                Console.WriteLine("FAIL  " + f);
 
             Console.WriteLine();
-            Console.WriteLine($"交互检查: {passed} 通过, {failures.Count} 失败");
-            return failures.Count == 0 ? 0 : 1;
+            Console.WriteLine($"交互检查: {passed + apiPassed} 通过, {failures.Count + apiFailures.Count} 失败");
+            return failures.Count + apiFailures.Count == 0 ? 0 : 1;
         }
         catch (Exception ex)
         {

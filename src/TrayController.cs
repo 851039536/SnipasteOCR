@@ -31,6 +31,8 @@ public sealed class TrayController : IDisposable
     private const int CMD_REPEAT_LAST_OCR = 0x100F;
     private const int CMD_PIN_CLOSE_ALL = 0x1010;
     private const int CMD_PIN_CLEAR_CLICK_THROUGH = 0x1011;
+    // 0x1010/0x1011 已被贴图子菜单占用, 本机 API 从 0x1012 起 (计划文档里的 0x1010 已过时)
+    private const int CMD_LOCAL_API = 0x1012;
     private static readonly uint TRAY_CALLBACK = User32.WM_APP + 1;
 
     // 静态持有: 窗口过程委托必须防止被 GC; 单实例引用用于回调
@@ -91,6 +93,9 @@ public sealed class TrayController : IDisposable
 
     /// <summary>用户要求打开翻译设置 (API Key / 模型 / 目标语言 / 联网同意)</summary>
     public event Action? TranslateSettingsRequested;
+
+    /// <summary>用户要求打开本机 API 设置 (启用/端口/Token/云端授权)</summary>
+    public event Action? LocalApiSettingsRequested;
 
     /// <summary>
     /// 用户要求延时截图: 参数为模式与秒数。
@@ -179,6 +184,7 @@ public sealed class TrayController : IDisposable
         User32.AppendMenu(_hMenu, User32.MF_STRING | User32.MF_POPUP, _hDelayMenu, "延时截图");
         User32.AppendMenu(_hMenu, User32.MF_STRING, (IntPtr)CMD_HOTKEY_SETTINGS, "热键设置…");
         User32.AppendMenu(_hMenu, User32.MF_STRING, (IntPtr)CMD_TRANSLATE_SETTINGS, "翻译设置…");
+        User32.AppendMenu(_hMenu, User32.MF_STRING, (IntPtr)CMD_LOCAL_API, "本机 API…");
         User32.AppendMenu(_hMenu, User32.MF_STRING, (IntPtr)CMD_STARTUP, "开机自动启动");
         // 文案用"防止电脑休眠"而非"保持屏幕常亮": 本机制阻止的是空闲触发的休眠/息屏,
         // 合盖、按电源键、屏保锁屏都拦不住, 文案不能给出做不到的承诺。
@@ -281,6 +287,9 @@ public sealed class TrayController : IDisposable
                 break;
             case CMD_TRANSLATE_SETTINGS:
                 _instance?.TranslateSettingsRequested?.Invoke();
+                break;
+            case CMD_LOCAL_API:
+                _instance?.LocalApiSettingsRequested?.Invoke();
                 break;
             case CMD_OCR_CLIPBOARD:
                 _instance?.OcrClipboardRequested?.Invoke();

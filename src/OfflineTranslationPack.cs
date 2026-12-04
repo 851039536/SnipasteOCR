@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 
@@ -13,12 +14,22 @@ internal enum OfflineDirection
     ZhEn,
 }
 
-/// <summary>模型包里的一个文件: 相对路径 / 固定 SHA256 / 精确字节数。</summary>
+/// <summary>模型包里的一个文件: 本地相对路径 / 固定 SHA256 / 精确字节数。</summary>
 /// <remarks>
 /// 为什么连字节数也写死: 校验前先比大小可以跳过明显损坏的文件, 也便于"是否已安装"做零 IO 判断;
 /// SHA256 则只在首次下载完成时校验一次 (每次启动对 170MB × 2 做哈希会让启动白等两秒)。
+///
+/// <see cref="RemotePath"/> 与 <see cref="RelativePath"/> 分开的原因:
+/// 上游 ModelScope 仓库把三个 ONNX 权重放在 <c>onnx/</c> 子目录下, 而本地安装布局必须保持扁平 ——
+/// <see cref="MarianTranslator"/> 是按 <c>目录 + 文件名</c> 直接加载的。把两者混成一个字段,
+/// 要么下载 404, 要么把推理路径写死在子目录里。
 /// </remarks>
-internal sealed record OfflinePackFile(string RelativePath, string Sha256, long Size);
+internal sealed record OfflinePackFile(
+    string RelativePath, string Sha256, long Size, string? RemotePath = null)
+{
+    /// <summary>下载源里的文件路径; 未单独指定时与本地相对路径相同</summary>
+    public string DownloadPath => RemotePath ?? RelativePath;
+}
 
 /// <summary>
 /// 离线翻译包 (OPUS-MT 中↔英 int8) 的清单、下载与安装状态。
@@ -38,14 +49,19 @@ internal static class OfflineTranslationPack
     private const string ModelsRoot = "https://www.modelscope.cn/api/v1/models";
 
     // 两个方向各自 7 个文件。哈希与大小来自 2026-12 实测下载 (int8 量化版)。
+    // 三个 ONNX 权重在模型仓库的 onnx/ 子目录下 (2025-07 上游调整); 本地仍按扁平文件名存放,
+    // 因为 MarianTranslator 是 "目录 + 文件名" 直接加载的。见 OfflinePackFile 的说明。
     private static readonly OfflinePackFile[] EnZhFiles =
     [
         new("encoder_model_quantized.onnx",
-            "d3b7912bf6a9bd27e4c074c2df91d4ff3d5b4bc5f7f6c8d7cc9c805c98fbafee", 52_899_742),
+            "d3b7912bf6a9bd27e4c074c2df91d4ff3d5b4bc5f7f6c8d7cc9c805c98fbafee", 52_899_742,
+            "onnx/encoder_model_quantized.onnx"),
         new("decoder_model_quantized.onnx",
-            "2c66a3981099b40edbb3a0d65e015d05964d42fecb9780f8422776eff5939112", 59_842_102),
+            "2c66a3981099b40edbb3a0d65e015d05964d42fecb9780f8422776eff5939112", 59_842_102,
+            "onnx/decoder_model_quantized.onnx"),
         new("decoder_with_past_model_quantized.onnx",
-            "ae0e8420f002b7202ab1d5e1fc4f8843ba65bb99362520527089171f2b3351b5", 56_570_638),
+            "ae0e8420f002b7202ab1d5e1fc4f8843ba65bb99362520527089171f2b3351b5", 56_570_638,
+            "onnx/decoder_with_past_model_quantized.onnx"),
         new("vocab.json",
             "22c957348eed495ee925afc40a36da3e387c8a34a734c8486967c2dca271613e", 1_747_795),
         new("source.spm",
@@ -59,11 +75,14 @@ internal static class OfflineTranslationPack
     private static readonly OfflinePackFile[] ZhEnFiles =
     [
         new("encoder_model_quantized.onnx",
-            "84d5e171b626bc8b6b220d022ac58696e9528c25deeacca62b5cbf4364547a99", 52_899_742),
+            "84d5e171b626bc8b6b220d022ac58696e9528c25deeacca62b5cbf4364547a99", 52_899_742,
+            "onnx/encoder_model_quantized.onnx"),
         new("decoder_model_quantized.onnx",
-            "debcc3054b9ff9aaed972bd6e251a459abe1e2f1402da1efa63163dc2f46ef73", 59_842_102),
+            "debcc3054b9ff9aaed972bd6e251a459abe1e2f1402da1efa63163dc2f46ef73", 59_842_102,
+            "onnx/decoder_model_quantized.onnx"),
         new("decoder_with_past_model_quantized.onnx",
-            "fbc484152fad41788c729d184058261b2a55d84eed270efa59f0ece477494e00", 56_570_638),
+            "fbc484152fad41788c729d184058261b2a55d84eed270efa59f0ece477494e00", 56_570_638,
+            "onnx/decoder_with_past_model_quantized.onnx"),
         new("vocab.json",
             "08a119a1defd522fa047cb5e3bfe3e89633e96caa38ced0dc9cee7ef1021a011", 1_747_906),
         new("source.spm",
@@ -140,9 +159,14 @@ internal static class OfflineTranslationPack
     /// <summary>
     /// 是否已安装: 只比对文件是否存在与字节数。
     /// 启动路径上不对 330MB 做哈希 —— 下载完成时已经校验过一次, 这里再算只会白等两秒。
+    ///
+    /// 只读检查两个已知位置, **不经过 <see cref="WriteRoot"/>**: 后者会创建目录 + 写探针文件,
+    /// 而本方法会被本机 API 的 /health 高频调用, 不能每次请求都写盘。
+    /// (WriteRoot 只可能是 PortableRoot 或 AppDataRoot, 两个位置都已覆盖。)
     /// </summary>
     public static bool IsInstalled(OfflineDirection direction)
-        => IsInstalledIn(DirectoryOf(direction), direction);
+        => IsInstalledIn(Path.Combine(PortableRoot, NameOf(direction)), direction)
+           || IsInstalledIn(Path.Combine(AppDataRoot, NameOf(direction)), direction);
 
     private static bool IsInstalledIn(string directory, OfflineDirection direction)
     {
@@ -201,14 +225,37 @@ internal static class OfflineTranslationPack
         }
     }
 
-    /// <summary>下载 URL: ModelScope 的 openapi 文件接口, 已验证可直接 GET 二进制</summary>
+    /// <summary>
+    /// 下载 URL: ModelScope 的 openapi 文件接口, 已验证可直接 GET 二进制。
+    /// <paramref name="relativePath"/> 是**本地**文件名; 真正的下载路径由清单里的
+    /// <see cref="OfflinePackFile.DownloadPath"/> 决定 (ONNX 权重在 onnx/ 子目录)。
+    /// </summary>
     internal static string FileUrl(OfflineDirection direction, string relativePath)
-        => $"{ModelsRoot}/{RepoOf(direction)}/repo?Revision=master&FilePath={relativePath}";
+    {
+        var file = Files(direction).FirstOrDefault(
+            f => string.Equals(f.RelativePath, relativePath, StringComparison.Ordinal));
+        string remote = file?.DownloadPath ?? relativePath;
+        return $"{ModelsRoot}/{RepoOf(direction)}/repo?Revision=master&FilePath={remote}";
+    }
 
     // 下载串行化: 设置窗口连点"下载"不应该并发写同一批 .part 文件
     private static readonly SemaphoreSlim DownloadGate = new(1, 1);
 
-    private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly HttpClient Http = CreateHttpClient();
+
+    /// <summary>
+    /// 下载用的 HttpClient。
+    ///
+    /// **必须显式带 User-Agent**: ModelScope 的文件接口会 302 到 CDN, 而 CDN 对空 UA 直接返回
+    /// 403 (实测: `curl -A ""` → 403; 任意 UA → 200/206)。HttpClient 默认不发 UA,
+    /// 于是用户只会看到"下载失败（HTTP 403）"。
+    /// </summary>
+    private static HttpClient CreateHttpClient()
+    {
+        var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("SnipasteOCR/1.0");
+        return client;
+    }
 
     /// <summary>
     /// 下载并安装两个方向的模型。
@@ -264,7 +311,23 @@ internal static class OfflineTranslationPack
                    FileUrl(direction, file.RelativePath), HttpCompletionOption.ResponseHeadersRead,
                    cancellationToken).ConfigureAwait(false))
         {
-            response.EnsureSuccessStatusCode();
+            // 不用 EnsureSuccessStatusCode: 它的英文异常会原样弹给用户 (只有 "404 (Not Found)"),
+            // 既不说哪个文件, 也不说该做什么。
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                DeleteFileQuiet(part);
+                throw new InvalidDataException(
+                    $"下载源上找不到离线翻译模型文件（HTTP 404：{file.DownloadPath}）。" +
+                    "上游仓库可能调整了目录结构，请更新程序后重试。");
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                DeleteFileQuiet(part);
+                throw new InvalidDataException(
+                    $"下载离线翻译模型失败（HTTP {(int)response.StatusCode}：{file.DownloadPath}），" +
+                    "请稍后重试或检查网络代理。");
+            }
 
             await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             await using var sink = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None,

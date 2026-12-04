@@ -1,4 +1,4 @@
-﻿# SnipasteOCR
+# SnipasteOCR
 
 仿 Snipaste 的截图 OCR 小工具:按热键框选屏幕区域,本地离线识别文字,支持部分选词、复制、保存。
 
@@ -212,6 +212,55 @@
 > `settings.json`,换机器/换账户后需要重新输入;程序不记录请求/响应日志。
 > 费用由 DeepSeek 按 token 计费(以其官方价格为准),一屏文字通常在分币级。
 
+### 本机 API(可选,默认关闭)
+
+让本机脚本、编辑器插件或自动化程序复用本程序的翻译能力。**默认关闭**;开启需要两步:
+右键托盘图标 → **本机 API…** → 勾选「启用本机 API」与「我了解本机其它程序可以调用翻译」。
+
+```powershell
+# 1) 在「本机 API…」里复制 Token
+$token = "<token>"
+$headers = @{ Authorization = "Bearer $token" }
+
+Invoke-RestMethod http://127.0.0.1:17861/health -Headers $headers
+
+Invoke-RestMethod -Method Post http://127.0.0.1:17861/v1/translate `
+  -Headers $headers -ContentType "application/json" `
+  -Body '{"text":"Hello world","target":"zh"}'
+```
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/health` | 存活、当前引擎与离线包状态 |
+| GET | `/v1/models` | OpenAI 兼容模型列表:`snipaste-translate` / `snipaste-en` / `snipaste-zh` |
+| POST | `/v1/translate` | 简单翻译:`{"text","target","source"}` |
+| POST | `/v1/chat/completions` | OpenAI Chat Completions 子集(只支持 `stream=false`) |
+
+OpenAI SDK 也可直接接入(方向由模型别名决定):
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:17861/v1", api_key="<token>")
+resp = client.chat.completions.create(
+    model="snipaste-zh",
+    messages=[{"role": "user", "content": "Hello world"}],
+)
+print(resp.choices[0].message.content)
+```
+
+安全与边界:
+
+- 只监听 `127.0.0.1`(IPv4 环回),**没有**“监听所有网卡”的选项;所有端点(含 `/health`)都要求 Bearer Token;
+- Token 是 32 字节随机值,DPAPI 加密保存在本机;请求头 16 KB / 请求体 256 KB / 读 15 秒 / 翻译 60 秒 / 翻译并发 1、队列 4;
+- 只接受环回 `Host` 头,挡住 DNS rebinding 与恶意网页;不返回 CORS 头;
+- **离线模式**:API 只用本机离线模型,包缺失或方向不支持返回 `409`,**绝不回退云端**;
+- **云端模式**:DeepSeek 官方端点默认拒绝(`403`),需在「本机 API…」里单独勾选“允许本机应用使用云端翻译”;
+  填写了自定义接口地址时视为用户显式配置的端点,设置界面会显示实际主机名;
+- 不弹窗:需要配置的情况用 JSON 错误 + 稳定错误码返回,例如
+  `{"error":{"message":"…","type":"not_ready","code":"offline_pack_missing"}}`;
+  状态码覆盖 400 / 401 / 403 / 404 / 405 / 409 / 413 / 415 / 429 / 500 / 503;
+- 请求体、译文与 Token 都不写日志。
+
 ## 系统要求
 
 | 项目 | 要求 |
@@ -223,7 +272,7 @@
 
 ## 快速开始(发布产物)
 
-发布后的 `SnipasteOcr.exe` 单文件即可运行(约 163 MB,内含高精度 + 快速两套模型):
+发布后的 `SnipasteOcr.exe` 单文件即可运行(约 168 MB,内含高精度 + 快速两套模型):
 
 ```
 SnipasteOcr.exe      # 启动后驻留系统托盘
@@ -255,7 +304,7 @@ SnipasteOcr.exe      # 启动后驻留系统托盘
 > 需按真实截图复测后再更新数据。
 
 > 结论:屏幕截图通常很清晰,Tiny 在正常字号下完全够用;但**小字和模糊场景** Medium 明显更准。
-> 因为两者都打包进 exe,体积为两者之和(约 163 MB),换来的是随时切换、无需重新发布。
+> 因为两者都打包进 exe,体积为两者之和(约 168 MB),换来的是随时切换、无需重新发布。
 
 切换只需登记请求,真正的模型加载发生在其后的第一次识别(后台线程),不会卡住界面。
 
@@ -335,11 +384,11 @@ dotnet publish src/SnipasteOcr.csproj -c Release -r win-x64 --self-contained -p:
 标注引擎的几何、命中测试、撤销栈、渲染与交互都有自动化验证。两个工程都**链接产品源码**而非复制,保证验证对象即实际出货代码:
 
 ```powershell
-# 1) 离线自检 (625 项(装了离线模型时 627 项)): 几何 / 标注拖拽约束 / 标注选中与手柄 / 马克笔与序号 / 命中 / 历史 / 像素级渲染 / 工具栏布局 / 尺寸徽标 / 贴图布局 / 设置迁移 / 文字编辑框 / OCR 后处理 / 表格中间模型 / 选词几何 / CTC 字符框 / 翻译客户端 / 译文面板布局 / 悬停译按钮布局 / 剪贴板异常分类
+# 1) 离线自检 (744 项(装了离线模型时 746 项)): 几何 / 标注拖拽约束 / 标注选中与手柄 / 马克笔与序号 / 命中 / 历史 / 像素级渲染 / 工具栏布局 / 尺寸徽标 / 贴图布局 / 设置迁移 / 文字编辑框 / OCR 后处理 / 表格中间模型 / 选词几何 / CTC 字符框 / 翻译客户端 / 译文面板布局 / 悬停译按钮布局 / 本机 API(HTTP 解析/鉴权/路由/环回集成) / 剪贴板异常分类
 dotnet run --project tests/AnnotationTests                  # 无需桌面会话
 dotnet run --project tests/AnnotationTests -- sample        # 额外输出一张八种标注的样例图, 便于目视确认
 
-# 2) 交互自检 (226 项): 真实窗口/按键、Ctrl 约束绘制、马克笔/序号、标注选中/拖动/层级/选区手柄与整体平移、贴图缩放/穿透、重复上次识别、拖拽实时尺寸、托盘文案、单击复制、悬停「译」翻译、图片下方译文面板、窗口 DPI 基准、CTC 选词与翻译窗口居中、Ctrl+回车直接识别、延时截图、贴图 DPI、资源释放
+# 2) 交互自检 (240 项): 真实窗口/按键、Ctrl 约束绘制、马克笔/序号、标注选中/拖动/层级/选区手柄与整体平移、贴图缩放/穿透、重复上次识别、拖拽实时尺寸、托盘文案、单击复制、悬停「译」翻译、图片下方译文面板、窗口 DPI 基准、CTC 选词与翻译窗口居中、Ctrl+回车直接识别、延时截图、贴图 DPI、本机 API 设置与真实环回调用、资源释放
 dotnet run --project tests/InteractiveTests                 # 需要可用的桌面会话 (会真正创建窗口并抓屏)
 
 # 3) 端到端驱动 (可选): 用真实鼠标/键盘事件操作实际出货的 exe, 并抓屏取证
@@ -390,6 +439,11 @@ src/                      # 产品代码 (唯一的出货工程)
 ├── OfflineTranslationPack.cs # 离线翻译包清单/SHA256/ModelScope 下载/安装状态
 ├── MarianTranslator.cs   # OPUS-MT ONNX 推理 (spm↔vocab 桥、贪心解码、分句)
 ├── LocalTranslation.cs   # 离线翻译入口 (方向判定/引擎缓存/禁止回退云端)
+├── TranslationRouter.cs  # UI 与本机 API 共用的翻译路由 (离线/云端/隐私门唯一决策点)
+├── LocalApiServer.cs     # 本机 API: TcpListener、鉴权、路由、限长/并发、生命周期
+├── LocalApiHttp.cs       # HTTP/1.1 子集解析、Host/Token 校验、响应构造 (纯函数)
+├── LocalApiJson.cs       # 本机 API 的 DTO + 源生成 JSON 上下文
+├── LocalApiSettingsForm.cs # 本机 API 设置对话框 (启用/端口/Token/云端授权/真实状态)
 ├── OnnxNativeLoader.cs   # 单文件发布下解压并加载 onnxruntime.dll
 ├── ProtectedKey.cs       # API Key 的 DPAPI 加密/解密 (CryptProtectData)
 ├── ClipboardText.cs      # 剪贴板文本写入唯一入口 (统一 CRLF)
@@ -411,6 +465,8 @@ src/                      # 产品代码 (唯一的出货工程)
 - **翻译必须显式关闭思考模式**: DeepSeek 默认开启 thinking,`reasoning_content` 按输出 token 计费并显著拉长等待;请求体固定带 `{"thinking":{"type":"disabled"}}`,并对 429/503 只退避重试一次。该字段是 DeepSeek 专有的,自定义接口地址(本机模型)下整个字段不下发。
 - **接口地址非法时不得回退官方端点**: 用户填本机地址的本意是文字不出本机,静默改发 DeepSeek 属于隐私事故;非法地址直接报错。
 - **API Key 不明文落盘**: 设置文件在 `%LOCALAPPDATA%` 下、同机进程可读;Key 经 Windows DPAPI(CurrentUser)加密后以 Base64 写入 `translateApiKeyProtected`。换机器/账户解密失败时提示重新输入,绝不回退明文。
+- **本机 API 复用同一套翻译路由**: `TranslationRouter` 是"离线还是云端"的唯一决策点,结果窗口与本机 API 都调用它。两边各写一份迟早会漂移成"界面里不出网、脚本调用却把文字发给云端"的隐私事故。服务端刻意不用 `HttpListener`(需要 URL ACL/管理员,官方已不推荐)与 Kestrel(把 ASP.NET 框架拖进单文件),自己解析 HTTP/1.1 子集;JSON 全部走 `LocalApiJsonContext` 源生成。
+- **本机 API 的鉴权先于路由**: 非环回 `Host` → 403(防 DNS rebinding),Token 缺失/错误 → 401,未知路径 → 404;Token 用常量时间比较,请求头/体/超时/并发都有上限。任何异常只写 `AppLog`,返回中文提示 + 稳定错误码,不把堆栈或原始异常给调用方。
 - **模型档位切换**: `OcrService` 用 `_requestedProfile`(int,`Volatile` 读写)记录请求、`_loadedProfile` 记录实际已加载档位,两者不一致时在下一次识别中释放旧引擎并加载新模型。**取引擎与推理在同一个锁内完成**,避免切换时 `Dispose()` 打断另一线程正在进行的 `Run()`。
 - **热键可换不丢**: `HotKeyManager` 换键时**先注册新键,成功后才注销旧键**,失败则回滚保留原热键,避免"换失败导致两个热键都没了"。
 - **表格重建**: 结果块的包围盒先按纵向重叠聚类成行; 列不再按左边界聚类, 而是取「单元格数最多的行」做参考, 把单元格的 `[Left, Right]` 投影到 x 轴, 按区间空隙两侧的单元格数量与宽度选列分隔, 再按最大重叠把单元格归入列带。居中表头与右对齐数字不会再被拆成多列; 跨列表头通常只占一格, 不会被当作参考行桥接列间空白。缺失单元格留空以保持列对齐。**分词行这一步 (`OcrText.ClusterRows`) 与「阅读顺序排序」共用同一实现** —— 两处各写一份的话, 容差一旦漂移就会出现"列表里一行、表格里两行"的不一致。
@@ -453,6 +509,7 @@ src/                      # 产品代码 (唯一的出货工程)
 - 翻译默认需要联网并自备 DeepSeek API Key;也可在翻译设置里指向本机 OpenAI 兼容服务(Ollama / LM Studio),此时文字不出本机、无需 Key;还可下载**离线翻译包**(OPUS-MT 中↔英 int8,约 330 MB)后完全离线翻译。单次最多 8000 字,非流式(译文一次性返回)
 - **离线翻译包**只支持中文与英文互译,逐句翻译(每句约 0.2~0.4 s,首句需加载模型约 2 s);两个方向都加载时约占 340 MB 内存。模型质量明显低于云端大模型,长段落/表格/代码标识符可能出现生硬译文
 - 翻译只发送 OCR 文字,不发送截图;但文字本身可能包含敏感信息,请自行判断是否使用该功能
+- **本机 API** 只监听 IPv4 环回 `127.0.0.1`:客户端请用 `127.0.0.1` 而不是 `localhost`(后者可能先解析到 `::1`)。只支持非流式翻译,不含 tools/function calling/多模态;`target` 只接受 `auto` / `en` / `zh`(离线模型仅中英互译,接口契约不随云端能力变化)
 
 ## 关于「翻译」的结论
 

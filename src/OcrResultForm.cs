@@ -2147,10 +2147,12 @@ public sealed class OcrResultForm : Form
         // 目标语言默认「自动」: 中文译英文、英文译中文; 用户也可在设置里固定方向
         var direction = TranslateClient.ResolveDirection(limited, settings.TranslateTargetLanguage);
 
-        var run = BuildTranslator(limited, direction.Target, settings, apiKey, out string? setupError);
-        if (run is null)
+        // 路由 (离线还是云端) 只由 TranslationRouter 决定: 本机 API 走同一份代码,
+        // 两边各写一份 "离线/云端" 判断迟早会漂移成隐私事故。
+        if (!TranslationRouter.TryPrepare(limited, direction.Target, settings, apiKey, localApi: false,
+                out var plan, out var routeError))
         {
-            SetStatus(setupError ?? "翻译不可用");
+            SetStatus(routeError.Message);
             return;
         }
 
@@ -2164,7 +2166,7 @@ public sealed class OcrResultForm : Form
 
         var form = new TranslateForm(
             limited, direction.Label, truncated,
-            run);
+            token => TranslationRouter.RunAsync(plan, token));
         form.FormClosed += (_, _) =>
         {
             if (ReferenceEquals(_translateForm, form))
@@ -2183,33 +2185,11 @@ public sealed class OcrResultForm : Form
     }
 
     /// <summary>
-    /// 按设置选择翻译执行器。
-    ///
-    /// 离线模式 (PreferOfflineTranslation) 下**不提供云端回退**: 离线包缺失或目标语言不在
-    /// 中英范围内时返回 null + 可展示的错误, 由调用方停住 —— 用户勾"离线"就是为了不出本机,
-    /// 悄悄改发接口地址是隐私事故。
-    /// </summary>
-    private static Func<CancellationToken, Task<TranslateResult>>? BuildTranslator(
-        string text, string target, AppSettings settings, string apiKey, out string? error)
-    {
-        error = null;
-        if (settings.PreferOfflineTranslation)
-        {
-            if (!LocalTranslation.TryCreatePlan(text, target, out var plan, out error))
-                return null;
-            return token => LocalTranslation.RunAsync(plan, token);
-        }
-
-        string model = string.IsNullOrWhiteSpace(settings.TranslateModel)
-            ? TranslateClient.DefaultModel
-            : settings.TranslateModel.Trim();
-        string baseUrl = settings.TranslateBaseUrl;
-        return token => TranslateClient.TranslateAsync(text, target, model, apiKey, token, baseUrl);
-    }
-
-    /// <summary>
     /// 翻译前的两道门: 首次知情同意 + 可用的 API Key。
     /// 任一不满足都返回 false 并已在界面给出提示, 调用方直接停止。
+    ///
+    /// 这里只保留"用户亲手触发"的交互 (弹同意框/设置框); "离线还是云端"的判断在
+    /// <see cref="TranslationRouter"/> 里, 与本机 API 共用同一份 —— 不在这里再写一遍。
     /// </summary>
     private bool EnsureTranslationReady(out string apiKey)
     {
@@ -2306,10 +2286,21 @@ public sealed class OcrResultForm : Form
         SetTranslationBar(title, "正在翻译\u2026", error: false);
         SetStatus("正在翻译\u2026");
 
+        Func<CancellationToken, Task<TranslateResult>>? run = null;
         string? setupError = null;
-        Func<CancellationToken, Task<TranslateResult>>? run = TranslateForTest is { } fake
-            ? token => fake(limited, token)
-            : BuildTranslator(limited, direction.Target, settings, apiKey, out setupError);
+        if (TranslateForTest is { } fake)
+        {
+            run = token => fake(limited, token);
+        }
+        else if (TranslationRouter.TryPrepare(limited, direction.Target, settings, apiKey, localApi: false,
+                     out var plan, out var routeError))
+        {
+            run = token => TranslationRouter.RunAsync(plan, token);
+        }
+        else
+        {
+            setupError = routeError.Message;
+        }
 
         if (run is null)
         {
