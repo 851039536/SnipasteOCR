@@ -1,4 +1,4 @@
-﻿# AGENTS.md — SnipasteOCR
+# AGENTS.md — SnipasteOCR
 
 仿 Snipaste 的截图 OCR / 标注小工具。.NET 10 WinForms + **NativeAOT**,发布为单个原生 exe(约 188 MB),
 OCR 引擎与中文模型全部内嵌,**识别完全离线**;翻译是可选联网功能(默认关闭,只有点「翻译」才调用 DeepSeek API)。
@@ -168,6 +168,16 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
    "AOT publish 未验证 (缺 C++ 工作负载)"并附上待复跑命令,不能用 `dotnet build` 代替。
    新版本 VS 若仍不提供 `vcvarsall.bat`(本机 VS 18 的 `vcvars64.bat` 只是转调它的壳),
    安装 VS 2022 Build Tools 的 v143 工具集或升级 ILC;**不要手改 VS 安装目录**。
+
+---
+
+## 代码优化(分三轮,每轮交报告)
+
+用户要求"优化 / 重构"时**分三轮串行做**:① 清理冗余(死代码 / 重复逻辑 / 调试输出 / 过期注释)
+② 结构优化(拆长函数 / 提公共逻辑 / 统一命名与返回值)③ 规范对齐(格式 / 日志 / 异常 / 接口 / 文档)。
+顺序不能换,格式化放最后,**一轮一提交**,真 bug 单独修。每轮必交报告:改了什么(带 `file:line`) /
+为什么改 / **可能带来什么风险**(触发条件 + 影响面 + 缓解)/ 验证证据 / 回滚方式,写完等确认再下一轮。
+细则与禁区见 `docs/code-optimization-plan-20261204.md`。
 
 ---
 
@@ -704,11 +714,6 @@ dotnet run --project tools/DriveTest -- <SnipasteOcr.exe 完整路径>
 - 扩展项 F-2 跨行拖选、F-4 低分重试、F-5 多栏/竖排、F-6 隐藏识别框、F-7 保存文本/复制原图/
   重新识别、F-8 右键菜单已归档; 热键对话框高 DPI 布局 (ui-review P1-4) 因缺 150% 实机环境归档。
   详见 `docs/archive/ocr-review.md` 第十节与 `docs/archive/ui-review.md`，不要重复排期。
-- **权重不进 exe, 但"完全本地"已可用**: 不要往 exe/仓库里塞翻译权重 —— 已实测 PaddleOCR 自带
-  ONNX 引擎跑不了标准 Transformer (`DType` 不支持 INT8、算子表缺 `LayerNormalization`/`Attention`),
-  NLLB 又有 1.5 GB、原生 DLL 与 CC-BY-NC 许可问题。当前提供两条不联网路径:
-  ① 接口地址指向用户自建的 OpenAI 兼容服务 (Ollama / LM Studio), 零体积;
-  ② 可选离线包: 首次使用时从 ModelScope 下载 OPUS-MT 中↔英 int8 (约 330 MB) 到
-     exe 同级 `models\translate`（不可写则回退 LOCALAPPDATA），
-     ONNX Runtime 走 `Microsoft.ML.OnnxRuntime`, 权重仍不随程序分发。
-  若要提升质量, 优先让用户接本机大模型, 而不是内嵌更大的权重。
+- **权重不进 exe**: 不要往 exe/仓库里塞翻译权重(实测 PaddleOCR 自带引擎跑不了标准 Transformer,
+  NLLB 有 1.5 GB 与 CC-BY-NC 问题);理由与两条不联网路径见 README「关于「翻译」的结论」。
+  要提升质量优先让用户接本机大模型, 而不是内嵌更大的权重。
